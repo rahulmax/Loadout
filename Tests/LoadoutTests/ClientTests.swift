@@ -1,0 +1,376 @@
+import XCTest
+@testable import Loadout
+
+private let figma = "https://mcp.figma.com/mcp"
+private let figmaKey = "url:https://mcp.figma.com/*"
+
+private extension Fixture {
+    func item(_ name: String, _ scope: Scope, _ harness: Harness = .claude) throws -> ToolItem {
+        let items = try inventory(scope).items[harness] ?? []
+        return try XCTUnwrap(items.first { $0.name == name }, "No row \(name) in \(items.map(\.name))")
+    }
+
+    /// Two Figma logins, and everything off globally.
+    func twoLogins() throws {
+        try writeJSON(paths.claudeJson, ["mcpServers": [
+            "figma": ["type": "http", "url": figma],
+            "figma-dbiz": ["type": "http", "url": figma],
+        ]])
+        try writeJSON(paths.claudeSettings, ["allowedMcpServers": []])
+        engine.state.loginLabels["figma-dbiz"] = LoginLabel(label: "DBiz", service: "Figma")
+    }
+
+    func denied(_ project: String) throws -> [[String: String]] {
+        try settings(paths.claudeLocal(project))["deniedMcpServers"] as? [[String: String]] ?? []
+    }
+}
+
+final class LoginTests: XCTestCase {
+    func testClientLoginIsTheOnlyOneThatConnects() throws {
+        let f = try Fixture()
+        try f.twoLogins()
+        var client = Client(name: "DBiz")
+        client.logins[figmaKey] = "figma-dbiz"
+        f.engine.state.clients = [client]
+        try f.engine.assign(f.project, to: client.id)
+
+        let scope = Scope.project(f.project)
+        try f.engine.setItem(try f.item("Figma", scope), on: true, scope: scope)
+        let on = try f.item("Figma", scope)
+        XCTAssertTrue(on.on)
+        XCTAssertEqual(on.controls[0].liveNames, ["figma-dbiz"])
+        XCTAssertEqual(on.login?.chip, "DBiz")
+        XCTAssertEqual(on.login?.pickedHere, false)
+        XCTAssertEqual(try f.denied(f.project), [["serverName": "figma"]])
+    }
+
+    func testProjectPickBeatsTheClientAndCanGoBack() throws {
+        let f = try Fixture()
+        try f.twoLogins()
+        var client = Client(name: "DBiz")
+        client.logins[figmaKey] = "figma-dbiz"
+        f.engine.state.clients = [client]
+        try f.engine.assign(f.project, to: client.id)
+        let scope = Scope.project(f.project)
+        try f.engine.setItem(try f.item("Figma", scope), on: true, scope: scope)
+
+        try f.engine.pickLogin("figma", key: figmaKey, project: f.project)
+        XCTAssertEqual(try f.item("Figma", scope).controls[0].liveNames, ["figma"])
+        XCTAssertEqual(try f.item("Figma", scope).login?.pickedHere, true)
+
+        try f.engine.pickLogin("figma-dbiz", key: figmaKey, project: f.project)
+        XCTAssertNil(f.engine.state.projectLogins[f.project], "Same as the client, so not a choice of its own")
+        XCTAssertEqual(try f.item("Figma", scope).controls[0].liveNames, ["figma-dbiz"])
+    }
+
+    func testChangingTheClientLoginReachesItsProjects() throws {
+        let f = try Fixture()
+        try f.twoLogins()
+        let client = Client(name: "DBiz")
+        f.engine.state.clients = [client]
+        try f.engine.assign(f.project, to: client.id)
+        let scope = Scope.project(f.project)
+        try f.engine.setItem(try f.item("Figma", scope), on: true, scope: scope)
+        XCTAssertEqual(try f.item("Figma", scope).controls[0].liveNames, ["figma", "figma-dbiz"])
+
+        try f.engine.setClientLogin("figma", key: figmaKey, client: client.id)
+        XCTAssertEqual(try f.item("Figma", scope).controls[0].liveNames, ["figma"])
+        try f.engine.assign(f.project, to: nil)
+        XCTAssertEqual(try f.denied(f.project), [], "Leaving the client drops its login rule")
+    }
+
+    func testPickingALoginNeverTurnsTheServiceOn() throws {
+        let f = try Fixture()
+        try f.twoLogins()
+        try f.engine.pickLogin("figma", key: figmaKey, project: f.project)
+        XCTAssertFalse(try f.item("Figma", .project(f.project)).on)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.paths.claudeLocal(f.project).path))
+    }
+
+    /// The client's login exists, but not in the Claude login this project opens with.
+    func testMissingLoginNeverFallsBackToAnotherAccount() throws {
+        let f = try Fixture()
+        try f.twoLogins()
+        let scope = Scope.project(f.project)
+        f.engine.state.projectLogins[f.project] = [figmaKey: "figma-lektra"]
+        try f.engine.setItem(try f.item("Figma", scope), on: true, scope: scope)
+        let item = try f.item("Figma", scope)
+        XCTAssertFalse(item.on)
+        XCTAssertEqual(item.alert, .signIn("figma-lektra"))
+    }
+
+    func testOffThenOnKeepsTheLogin() throws {
+        let f = try Fixture()
+        try f.twoLogins()
+        let scope = Scope.project(f.project)
+        f.engine.state.projectLogins[f.project] = [figmaKey: "figma-dbiz"]
+        try f.engine.setItem(try f.item("Figma", scope), on: true, scope: scope)
+        try f.engine.setItem(try f.item("Figma", scope), on: false, scope: scope)
+        XCTAssertFalse(try f.item("Figma", scope).on)
+        XCTAssertEqual(try f.denied(f.project), [["serverUrl": "https://mcp.figma.com/*"]])
+        try f.engine.setItem(try f.item("Figma", scope), on: true, scope: scope)
+        XCTAssertEqual(try f.item("Figma", scope).controls[0].liveNames, ["figma-dbiz"])
+    }
+
+    func testNewLoginCopiesHowTheServiceSignsIn() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, ["other": 1, "mcpServers": [
+            "slack": ["type": "http", "url": "https://mcp.slack.com/mcp", "oauth": ["clientId": "abc"]],
+        ]])
+        guard case .claudeServer(let ref) = try f.item("Slack", .allProjects).controls[0].target else { return XCTFail() }
+        let name = f.engine.state.entryName(service: "Slack", label: "DBiz & Co", taken: ["slack"])
+        XCTAssertEqual(name, "slack-dbiz-co")
+        try f.engine.addLoginEntry(name, ref: ref, in: f.paths)
+        let json = try f.settings(f.paths.claudeJson)
+        let servers = try XCTUnwrap(json["mcpServers"] as? [String: [String: Any]])
+        XCTAssertEqual((servers["slack-dbiz-co"]?["oauth"] as? [String: String])?["clientId"], "abc")
+        XCTAssertNotNil(servers["slack"])
+        XCTAssertEqual(json["other"] as? Int, 1)
+        try f.engine.removeLoginEntry(name, in: f.paths)
+        XCTAssertNil((try f.settings(f.paths.claudeJson)["mcpServers"] as? [String: Any])?["slack-dbiz-co"])
+    }
+
+    func testTokenServersOfferNoLogins() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, ["mcpServers": [
+            "strapi": ["url": "https://strapi.example/mcp", "headers": ["Authorization": "x"]],
+        ]])
+        f.engine.state.connectorStatus = ["strapi": "Failed to connect — Server rejected the configured Authorization header (HTTP 401)"]
+        let item = try f.item("Strapi", .allProjects)
+        XCTAssertNil(item.login)
+        XCTAssertEqual(item.alert?.label, "Token rejected")
+    }
+
+    func testExpiredIsToldApartFromNeverSignedIn() throws {
+        let f = try Fixture()
+        try f.twoLogins()
+        f.engine.state.connectorStatus = ["figma": "Needs authentication", "figma-dbiz": "Needs authentication"]
+        f.engine.state.connectedOnce = ["figma-dbiz"]
+        f.engine.state.projectLogins[f.project] = [figmaKey: "figma-dbiz"]
+        XCTAssertEqual(try f.item("Figma", .project(f.project)).alert, .expired("figma-dbiz"))
+        f.engine.state.projectLogins[f.project] = [figmaKey: "figma"]
+        XCTAssertEqual(try f.item("Figma", .project(f.project)).alert, .signIn("figma"))
+    }
+}
+
+final class SignInTests: XCTestCase {
+    func testFindsTheAddressOnceItsWhole() {
+        let link = "https://x.example/authorize?a=1&b=2"
+        let start = "Visit this URL:\r\n  \u{1B}]8;;\(link)\u{07}\u{1B}[94m"
+        XCTAssertNil(SignIn.link(in: start + "https://x.example/auth"))
+        XCTAssertEqual(SignIn.link(in: start + link + "\u{1B}[39m\u{1B}]8;;\u{07}\r\nWaiting")?.absoluteString, link)
+    }
+
+    func testCommandAllowsOnlyThatServer() {
+        let command = SignIn.command(Paths(home: URL(fileURLWithPath: "/h")), name: "it's", url: figma)
+        XCTAssertTrue(command.contains(#"{"allowedMcpServers":[{"serverUrl":"https://mcp.figma.com/*"}]}"#))
+        XCTAssertTrue(command.hasSuffix(#"--no-browser 'it'\''s'"#))
+    }
+}
+
+final class ProfileTests: XCTestCase {
+    private func addProfile(_ f: Fixture, _ name: String, json: [String: Any], shared: Bool = true) throws {
+        let dir = f.home.appendingPathComponent(name)
+        try f.writeJSON(dir.appendingPathComponent(".claude.json"), json)
+        let settings = dir.appendingPathComponent("settings.json")
+        if shared {
+            try FileManager.default.createSymbolicLink(at: settings, withDestinationURL: f.paths.claudeSettings)
+        } else {
+            try f.write(settings, "{}")
+        }
+    }
+
+    private func use(_ f: Fixture, _ paths: Paths, at date: Date) throws {
+        let name = f.project.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
+        let dir = paths.claudeSessions.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: dir.path)
+    }
+
+    func testProjectReadsTheLoginItWasLastOpenedWith() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, ["mcpServers": ["alpha": ["url": "https://alpha.example/mcp"]]])
+        try addProfile(f, ".claude-work", json: ["mcpServers": ["beta": ["url": "https://beta.example/mcp"]]])
+        try addProfile(f, ".claude-own", json: [:], shared: false)
+        XCTAssertEqual(f.paths.otherProfiles.map(\.id), [".claude-work"], "One with its own settings isn't Loadout's to switch")
+
+        let work = try XCTUnwrap(f.paths.otherProfiles.first)
+        try use(f, f.paths, at: Date(timeIntervalSince1970: 100))
+        try use(f, f.paths.using(work), at: Date(timeIntervalSince1970: 200))
+        XCTAssertEqual(try f.inventory(.project(f.project)).items[.claude]?.map(\.name), ["Beta"])
+        try use(f, f.paths, at: Date(timeIntervalSince1970: 300))
+        XCTAssertEqual(try f.inventory(.project(f.project)).items[.claude]?.map(\.name), ["Alpha"])
+    }
+
+    func testOpenSessionsSkipDeadOnes() throws {
+        let f = try Fixture()
+        for (pid, stamp) in [(11, 1000), (12, 3000), (13, 2000)] {
+            try f.writeJSON(f.paths.openSessions.appendingPathComponent("\(pid).json"), [
+                "pid": pid, "sessionId": "s\(pid)", "cwd": "/w/\(pid)", "updatedAt": stamp, "kind": "interactive",
+            ])
+        }
+        XCTAssertEqual(OpenSessions.load(f.paths, isAlive: { $0 != 12 }).map(\.id), ["s13", "s11"])
+    }
+}
+
+final class StateTests: XCTestCase {
+    func testStateFromAnOlderVersionStillLoads() throws {
+        let f = try Fixture()
+        try f.write(f.paths.stateFile, #"{"harnesses":{"codex":false},"migrationBackup":"/b.json","extraProjects":["/p"],"presets":[]}"#)
+        let state = AppState.load(f.paths)
+        XCTAssertEqual(state.migrationBackup, "/b.json")
+        XCTAssertEqual(state.extraProjects, ["/p"])
+        XCTAssertEqual(state.harnesses, ["codex": false])
+        XCTAssertTrue(state.clients.isEmpty)
+    }
+}
+
+final class RowTests: XCTestCase {
+    func testPluginAllowsItsOwnServer() throws {
+        let f = try Fixture()
+        try f.addPlugin("vercel@m", server: ["url": "https://mcp.vercel.com"])
+        try f.writeJSON(f.paths.claudeSettings, ["allowedMcpServers": [], "enabledPlugins": ["vercel@m": false]])
+        let scope = Scope.project(f.project)
+        XCTAssertEqual(try f.inventory(scope).items[.claude]?.map(\.kind), [.plugin], "Its server isn't a row of its own")
+        try f.engine.setItem(try f.item("Vercel", scope), on: true, scope: scope)
+        let on = try f.item("Vercel", scope)
+        XCTAssertTrue(on.on)
+        XCTAssertNil(on.alert)
+        XCTAssertEqual(on.companions[0].liveNames, ["plugin:vercel:vercel"])
+    }
+
+    func testPluginOnWithItsServerBlockedSaysSo() throws {
+        let f = try Fixture()
+        try f.addPlugin("vercel@m", server: ["url": "https://mcp.vercel.com"])
+        try f.writeJSON(f.paths.claudeSettings, ["allowedMcpServers": [], "enabledPlugins": ["vercel@m": true]])
+        XCTAssertEqual(try f.item("Vercel", .allProjects).alert, .blocked)
+    }
+
+    func testServersOfOneProductShareARow() throws {
+        let f = try Fixture()
+        var servers: [String: Any] = ["pencil": ["command": "pencil"]]
+        for name in ["excel", "library", "memory"] { servers["jnaara-\(name)"] = ["command": "jnaara", "args": [name]] }
+        try f.writeJSON(f.paths.claudeJson, ["mcpServers": servers])
+        try f.writeJSON(f.paths.claudeSettings, ["allowedMcpServers": []])
+        let row = try f.item("Jnaara, 3 servers", .allProjects)
+        try f.engine.setItem(row, on: true, scope: .allProjects)
+        XCTAssertFalse(try f.item("Jnaara, 3 servers", .allProjects).partly)
+        XCTAssertFalse(try f.item("Pencil", .allProjects).on)
+    }
+
+    func testConnectorsNeverSignedInAreDormant() throws {
+        let f = try Fixture()
+        f.engine.state.connectors = ["claude.ai Linear": "https://mcp.linear.app/mcp", "claude.ai Gmail": "https://gmailmcp.googleapis.com/mcp/v1"]
+        f.engine.state.connectorStatus = ["claude.ai Linear": "Needs authentication", "claude.ai Gmail": "Connected"]
+        XCTAssertTrue(try f.item("Linear", .allProjects).dormant)
+        XCTAssertFalse(try f.item("Gmail", .allProjects).dormant)
+    }
+
+    func testClaudeServerCanBeAddedToCodexFromItsRow() throws {
+        let f = try Fixture()
+        try f.twoLogins()
+        try f.write(f.paths.codexConfig, "[projects.\"\(f.project)\"]\ntrust_level = \"trusted\"\n")
+        let scope = Scope.project(f.project)
+        let row = try f.item("Figma", scope, .codex)
+        XCTAssertFalse(row.on)
+        try f.engine.setItem(row, on: true, scope: scope)
+        XCTAssertTrue(try f.item("Figma", scope, .codex).on)
+    }
+}
+
+final class GlobalOffTests: XCTestCase {
+    private func fixture() throws -> Fixture {
+        let f = try Fixture()
+        try f.twoLogins()
+        try f.addPlugin("helper@m")
+        try f.addSkill("keep-me")
+        try f.addSkill("drop-me")
+        try f.writeJSON(f.paths.claudeSettings, [
+            "model": "x", "allowedMcpServers": [["serverUrl": "https://mcp.figma.com/*"]], "enabledPlugins": ["helper@m": true],
+        ])
+        return f
+    }
+
+    func testProjectsKeepWhatTheyHadAndNewOnesStartEmpty() throws {
+        let f = try fixture()
+        let scope = Scope.project(f.project)
+        let before = LoadedSet(try f.inventory(scope))
+        XCTAssertEqual(before.servers, ["figma", "figma-dbiz"])
+        let summary = try GlobalOff.apply(f.engine, keep: ["keep-me"], projects: [f.project])
+        XCTAssertEqual(summary, GlobalOff.Summary(turnedOff: 3, projects: 1))
+        XCTAssertEqual(LoadedSet(try f.inventory(scope)), before, "Nothing changes in a project that's in use")
+
+        let other = f.root.appendingPathComponent("work/new").path
+        try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+        let fresh = LoadedSet(try f.inventory(.project(other)))
+        XCTAssertTrue(fresh.servers.isEmpty)
+        XCTAssertTrue(fresh.plugins.isEmpty)
+        XCTAssertEqual(fresh.skills, ["keep-me": .on, "drop-me": .off])
+    }
+
+    func testRestorePutsTheSwitchesBack() throws {
+        let f = try fixture()
+        let global = LoadedSet(try f.inventory(.allProjects))
+        try _ = GlobalOff.apply(f.engine, keep: [], projects: [f.project])
+        XCTAssertNotEqual(LoadedSet(try f.inventory(.allProjects)), global)
+        try f.writer.editJSON(f.paths.claudeSettings) { $0["model"] = "y" }
+        try GlobalOff.restore(f.engine)
+        XCTAssertEqual(LoadedSet(try f.inventory(.allProjects)), global)
+        XCTAssertEqual(try f.settings(f.paths.claudeSettings)["model"] as? String, "y", "Later changes stay")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.paths.claudeLocal(f.project).path))
+        XCTAssertNil(f.engine.state.globalOffBackup)
+    }
+
+    func testUndoPutsEveryFileBack() throws {
+        let f = try fixture()
+        let original = try Data(contentsOf: f.paths.claudeSettings)
+        try _ = GlobalOff.apply(f.engine, keep: [], projects: [f.project])
+        try f.writer.undo(f.writer.finishChange())
+        XCTAssertEqual(try Data(contentsOf: f.paths.claudeSettings), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.paths.claudeLocal(f.project).path))
+    }
+}
+
+final class ReloadTests: XCTestCase {
+    private func set(_ servers: Set<String>, _ plugins: Set<String> = [], _ skills: [String: SkillOverride] = [:]) -> LoadedSet {
+        var set = LoadedSet()
+        set.servers = servers
+        set.plugins = plugins
+        set.skills = skills
+        return set
+    }
+
+    func testOnlyWhatClaudeCodeMissesIsRun() throws {
+        XCTAssertNil(ReloadRequest.between(set(["a"]), set(["a"]), id: "1"))
+        // New servers and skills arrive by themselves, so there's nothing to run.
+        XCTAssertEqual(ReloadRequest.between(set(["a"]), set(["a", "b"]), id: "1")?.run, [])
+        XCTAssertEqual(ReloadRequest.between(set([], [], ["s": .on]), set([], [], ["s": .off]), id: "1")?.run, [])
+        let swap = try XCTUnwrap(ReloadRequest.between(set(["figma-a"]), set(["figma-b"]), id: "1"))
+        XCTAssertEqual(swap.run, [.init(command: "mcp", args: "disable figma-a")])
+        XCTAssertEqual(swap.disabled, ["figma-a"])
+    }
+
+    func testPluginServerLeavesWithItsPlugin() {
+        let request = ReloadRequest.between(set(["plugin:v:v", "claude.ai Slack"], ["v@m"]), set([]), id: "1")
+        XCTAssertEqual(request?.run, [.init(command: "mcp", args: "disable claude.ai Slack"), .init(command: "reload-plugins", args: "")])
+    }
+
+    func testInboxRoundTripAndPrune() throws {
+        let f = try Fixture()
+        let inbox = ReloadInbox(folder: ReloadAddon.inbox(f.paths))
+        try inbox.send(ReloadRequest(id: "7", run: []), to: "s1")
+        try f.write(inbox.folder.appendingPathComponent("s1.done"), "7\n")
+        try f.write(inbox.folder.appendingPathComponent("s2.ready"), "1")
+        XCTAssertEqual(inbox.answer("s1"), "7")
+        XCTAssertTrue(inbox.isListening("s2"))
+        inbox.prune(keeping: ["s1"])
+        XCTAssertFalse(inbox.isListening("s2"))
+        XCTAssertEqual(inbox.answer("s1"), "7")
+    }
+
+    func testAddonStaysOutOfTheList() throws {
+        let f = try Fixture()
+        try f.addPlugin(ReloadAddon.pluginID)
+        XCTAssertEqual(try f.inventory(.allProjects).items[.claude], [])
+    }
+}

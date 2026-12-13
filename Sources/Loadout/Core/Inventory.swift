@@ -37,16 +37,37 @@ func parseMcpList(_ text: String) -> [ParsedMcpEntry] {
 func discoverConnectors(_ paths: Paths) -> [ParsedMcpEntry]? {
     #if DEBUG
     if let text = try? String(contentsOf: paths.discoveryFixture, encoding: .utf8) {
-        return parseMcpList(text).filter { $0.name.hasPrefix("claude.ai ") }
+        return paths.profile == nil ? parseMcpList(text).filter { $0.name.hasPrefix("claude.ai ") } : []
     }
     #endif
     // A fake home (fixtures, tests) must never reach the real account through the CLI.
     let realHome = canonicalPath(FileManager.default.homeDirectoryForCurrentUser.path)
     guard canonicalPath(paths.home.path) == realHome else { return [] }
     try? FileManager.default.createDirectory(at: paths.discoveryFolder, withIntermediateDirectories: true)
-    let result = runLoginShell("claude --setting-sources project,local mcp list", cwd: paths.discoveryFolder)
+    let result = runLoginShell("\(ClaudeCommand.prefix(paths)) --setting-sources project,local mcp list", cwd: paths.discoveryFolder)
     guard result.status == 0 else { return nil }
     return parseMcpList(result.output).filter { $0.name.hasPrefix("claude.ai ") }
+}
+
+/// Health of the servers in `~/.claude.json` for one login folder. The temporary allow
+/// covers servers that are off, so their sign-in state shows before they're turned on.
+func discoverServerStatus(_ paths: Paths) -> [ParsedMcpEntry] {
+    #if DEBUG
+    if let text = try? String(contentsOf: paths.discoveryFixture, encoding: .utf8) {
+        return paths.profile == nil ? parseMcpList(text).filter { !$0.name.hasPrefix("claude.ai ") && !$0.name.hasPrefix("plugin:") } : []
+    }
+    #endif
+    let realHome = canonicalPath(FileManager.default.homeDirectoryForCurrentUser.path)
+    guard canonicalPath(paths.home.path) == realHome else { return [] }
+    let servers = (try? readJSONObject(paths.claudeJson))?["mcpServers"] as? [String: [String: Any]] ?? [:]
+    let remote = servers.values.compactMap { $0["url"] as? String }
+    guard !remote.isEmpty else { return [] }
+    let result = runLoginShell(
+        "\(ClaudeCommand.prefix(paths)) --settings \(shellQuote(ClaudeCommand.allow(remote))) mcp list",
+        cwd: paths.discoveryFolder
+    )
+    guard result.status == 0 else { return [] }
+    return parseMcpList(result.output).filter { servers[$0.name]?["url"] != nil }
 }
 
 // MARK: - Skill frontmatter
@@ -105,9 +126,12 @@ enum ProjectCatalog {
     ) -> [KnownProject] {
         let fm = FileManager.default
         var candidates = Set(state.extraProjects)
-        if let claude = try? readJSONObject(paths.claudeJson),
-           let projects = claude["projects"] as? [String: Any] {
-            candidates.formUnion(projects.keys)
+        let profiles = paths.allProfilePaths
+        for profile in profiles {
+            if let claude = try? readJSONObject(profile.claudeJson),
+               let projects = claude["projects"] as? [String: Any] {
+                candidates.formUnion(projects.keys)
+            }
         }
         let codex = TOMLDocument((try? String(contentsOf: paths.codexConfig, encoding: .utf8)) ?? "")
         let trustedInCodex = Set(codex.children(of: "projects"))
@@ -131,7 +155,8 @@ enum ProjectCatalog {
                 || (shown.contains(.codex) && trustedInCodex.contains(path))
                 || (!protected.contains { path.hasPrefix($0) }
                     && markers.contains { fm.fileExists(atPath: (path as NSString).appendingPathComponent($0)) })
-            result.append(KnownProject(path: path, lastUsed: lastUsed(path, paths: paths), isProject: isProject))
+            let lastUsed = profiles.compactMap { $0.lastUsed(path) }.max()
+            result.append(KnownProject(path: path, lastUsed: lastUsed, isProject: isProject))
         }
         let sorted = result.sorted {
             switch ($0.lastUsed, $1.lastUsed) {
@@ -155,16 +180,6 @@ enum ProjectCatalog {
             guard stat(project.path, &info) == 0 else { return true }
             return seen.insert("\(info.st_dev):\(info.st_ino)").inserted
         }
-    }
-
-    /// Claude Code keeps sessions in a folder named after the path, with everything
-    /// but letters and digits turned into dashes. Its last change is the last use.
-    private static func lastUsed(_ path: String, paths: Paths) -> Date? {
-        let encoded = String(path.unicodeScalars.map { scalar -> Character in
-            CharacterSet.alphanumerics.contains(scalar) && scalar.isASCII ? Character(scalar) : "-"
-        })
-        let url = paths.claudeSessions.appendingPathComponent(encoded)
-        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 
     /// The known project a working directory belongs to: the deepest one containing it.
@@ -195,7 +210,18 @@ struct InventoryLoader {
     /// Projects whose settings are read per reload, so a huge history can't slow the panel.
     private static let projectScanLimit = 200
 
+    /// Reads with the Claude login the project was last opened with, since each login
+    /// folder has servers and connectors of its own.
+    private func resolved(_ scope: Scope) -> InventoryLoader {
+        guard paths.profile == nil, let project = scope.projectPath else { return self }
+        return InventoryLoader(paths: paths.forProject(project), state: state)
+    }
+
     func claudeSettings(scope: Scope) throws -> ClaudeSettings {
+        try resolved(scope).readClaudeSettings(scope: scope)
+    }
+
+    private func readClaudeSettings(scope: Scope) throws -> ClaudeSettings {
         let user = try readJSONObject(paths.claudeSettings)
         guard let project = scope.projectPath else {
             return ClaudeSettings(user: user, shared: [:], local: [:], projectEntry: [:])
@@ -214,8 +240,13 @@ struct InventoryLoader {
         canonicalPath(project) == canonicalPath(paths.home.path)
     }
 
-    func load(scope: Scope) throws -> Inventory {
-        let settings = try claudeSettings(scope: scope)
+    /// `counts` adds which projects make their own choice, which reads every project.
+    func load(scope: Scope, counts: Bool = true) throws -> Inventory {
+        try resolved(scope).read(scope: scope, counts: counts)
+    }
+
+    private func read(scope: Scope, counts: Bool) throws -> Inventory {
+        let settings = try readClaudeSettings(scope: scope)
         var skillsByKey: [String: [PluginSkillInfo]] = [:]
         let showsClaude = state.manages(.claude, paths: paths)
         // Hidden tools are read too, for their numbers. A broken file in one shouldn't
@@ -237,15 +268,22 @@ struct InventoryLoader {
         let controls = Harness.allCases
             .filter { state.manages($0, paths: paths) }
             .flatMap { byHarness[$0] ?? [] }
-        let skills = loadSkills(scope: scope, settings: settings)
+        let skills = loadSkills(scope: scope, settings: settings, counts: counts)
 
         var services = Self.group(controls, pluginSkills: skillsByKey)
         services = addMissingHarnesses(services, scope: scope)
-        if scope == .allProjects { fillProjectCounts(&services) }
+        if scope == .allProjects && counts { fillProjectCounts(&services) }
 
         var inventory = Inventory()
         inventory.services = services
         inventory.skills = skills
+        for (harness, list) in byHarness where available(harness) {
+            var all = list
+            if harness == .codex || harness == .antigravity, scope != .allProjects {
+                all += addable(harness, claude: claude, existing: list, scope: scope)
+            }
+            inventory.items[harness] = ToolItem.make(from: all, harness: harness, state: state, project: scope.projectPath)
+        }
         for (harness, list) in byHarness {
             inventory.toolCounts[harness] = ToolCounts(controls: list, skills: harness == .claude ? skills.count : 0)
         }
@@ -264,6 +302,7 @@ struct InventoryLoader {
         let kind: String
         var plugin: (id: String, name: String)?
         var isConnector = false
+        var sourceKind: ServerSource.Kind = .fixed
         var status: String?
         /// Known from history, but not on the account's current list.
         var notConnected = false
@@ -275,11 +314,18 @@ struct InventoryLoader {
         let installPath: URL
     }
 
+    /// Server name → status, for the login folder being read.
+    private var statuses: [String: String] {
+        guard let profile = paths.profile else { return state.connectorStatus }
+        return state.profileStatus[profile.id] ?? [:]
+    }
+
     func installedPlugins() -> [InstalledPluginInfo] {
         guard let json = try? readJSONObject(paths.installedPlugins),
               let map = json["plugins"] as? [String: [[String: Any]]] else { return [] }
         return map.compactMap { id, entries in
-            guard let entry = entries.first else { return nil }
+            // Loadout's own add-on isn't something to switch off from its own list.
+            guard let entry = entries.first, id != ReloadAddon.pluginID else { return nil }
             let name = String(id.split(separator: "@", maxSplits: 1).first ?? Substring(id))
             return InstalledPluginInfo(
                 id: id, name: name,
@@ -290,9 +336,11 @@ struct InventoryLoader {
 
     /// A plugin's `.mcp.json` is either `{mcpServers: {…}}` or the servers directly.
     func pluginServers(_ plugin: InstalledPluginInfo) -> [String: ServerDefinition] {
-        guard let json = try? readJSONObject(plugin.installPath.appendingPathComponent(".mcp.json")) else { return [:] }
-        let servers = json["mcpServers"] as? [String: [String: Any]]
+        let json = (try? readJSONObject(plugin.installPath.appendingPathComponent(".mcp.json"))) ?? [:]
+        var servers = json["mcpServers"] as? [String: [String: Any]]
             ?? json.compactMapValues { $0 as? [String: Any] }
+        // The manifest can hold them too.
+        for (name, raw) in pluginManifest(plugin)["mcpServers"] as? [String: [String: Any]] ?? [:] { servers[name] = raw }
         return servers.mapValues { raw in
             var definition = ServerDefinition(json: raw)
             let root = "${CLAUDE_PLUGIN_ROOT}"
@@ -300,6 +348,10 @@ struct InventoryLoader {
             definition.args = definition.args.map { $0.replacingOccurrences(of: root, with: plugin.installPath.path) }
             return definition
         }
+    }
+
+    private func pluginManifest(_ plugin: InstalledPluginInfo) -> [String: Any] {
+        (try? readJSONObject(plugin.installPath.appendingPathComponent(".claude-plugin/plugin.json"))) ?? [:]
     }
 
     private func connectorSources() -> [ClaudeSource] {
@@ -321,8 +373,8 @@ struct InventoryLoader {
             let url = state.connectors[name] ?? Self.knownConnectorUrls[short]
             // Discovery gives every live connector a status and a URL. With no status
             // after a discovery, or no URL ever, it can't be running.
-            let discovered = !state.connectorStatus.isEmpty
-            let live = state.connectorStatus[name] != nil
+            let discovered = statuses.keys.contains { $0.hasPrefix("claude.ai ") }
+            let live = statuses[name] != nil
             let notConnected = url == nil || (discovered && !live)
             return ClaudeSource(
                 name: name,
@@ -330,7 +382,8 @@ struct InventoryLoader {
                 label: "claude.ai connector",
                 kind: "claude.ai",
                 isConnector: true,
-                status: notConnected ? "Not connected" : state.connectorStatus[name],
+                sourceKind: .connector,
+                status: notConnected ? "Not connected" : statuses[name],
                 notConnected: notConnected
             )
         }
@@ -338,18 +391,23 @@ struct InventoryLoader {
 
     private func standaloneSources(scope: Scope, claude: [String: Any]) -> [ClaudeSource] {
         var sources: [ClaudeSource] = []
-        for (name, raw) in claude["mcpServers"] as? [String: [String: Any]] ?? [:] {
-            sources.append(ClaudeSource(name: name, definition: ServerDefinition(json: raw), label: "Your MCP server", kind: "MCP"))
+        func add(_ servers: Any?, label: String) {
+            for (name, raw) in (servers as? [String: [String: Any]] ?? [:]).sorted(by: { $0.key < $1.key }) {
+                let definition = ServerDefinition(json: raw)
+                let local = definition.host.map(isLocal) ?? true
+                sources.append(ClaudeSource(
+                    name: name, definition: definition, label: label, kind: "MCP",
+                    sourceKind: definition.signsIn && (!local || state.loginLabels[name] != nil) ? .account : .fixed,
+                    status: statuses[name]
+                ))
+            }
         }
+        add(claude["mcpServers"], label: "Your MCP server")
         guard let project = scope.projectPath else { return sources }
         let entry = (claude["projects"] as? [String: [String: Any]])?[project] ?? [:]
-        for (name, raw) in entry["mcpServers"] as? [String: [String: Any]] ?? [:] {
-            sources.append(ClaudeSource(name: name, definition: ServerDefinition(json: raw), label: "Added to this project", kind: "MCP"))
-        }
+        add(entry["mcpServers"], label: "Added to this project")
         if let json = try? readJSONObject(paths.projectMcp(project)) {
-            for (name, raw) in json["mcpServers"] as? [String: [String: Any]] ?? [:] {
-                sources.append(ClaudeSource(name: name, definition: ServerDefinition(json: raw), label: "This repo's .mcp.json", kind: "MCP"))
-            }
+            add(json["mcpServers"], label: "This repo's .mcp.json")
         }
         return sources
     }
@@ -430,7 +488,8 @@ struct InventoryLoader {
                 setHere: scope != .allProjects && settings.pluginSetLocally(plugin.id),
                 lock: nil,
                 groupKeys: ["name:\(normalize(plugin.name))"],
-                kind: "Plugin"
+                kind: "Plugin",
+                detail: pluginManifest(plugin)["description"] as? String
             ))
             for (name, definition) in pluginServers(plugin).sorted(by: { $0.key < $1.key }) {
                 sources.append(ClaudeSource(
@@ -438,7 +497,8 @@ struct InventoryLoader {
                     definition: definition,
                     label: "From the plugin",
                     kind: "MCP",
-                    plugin: (plugin.id, plugin.name)
+                    plugin: (plugin.id, plugin.name),
+                    sourceKind: .plugin
                 ))
             }
         }
@@ -455,21 +515,29 @@ struct InventoryLoader {
                 }
                 if let host = source.definition.host, !isLocal(host) { keys.insert("host:\(host)") }
             }
-            let onlyPlugin = !ref.hasStandaloneSource
-            let pluginOn = ref.ownerPlugins.contains { settings.pluginEnabled($0) }
+            // An entry can only connect when its plugin is on and its connector exists.
+            var usable = Set<String>()
+            for source in group where !source.notConnected {
+                if let plugin = source.plugin {
+                    if settings.pluginEnabled(plugin.id) { usable.insert("plugin:\(plugin.name):\(source.name)") }
+                } else {
+                    usable.insert(source.name)
+                }
+            }
+            let live = settings.liveNames(ref).intersection(usable)
             let notConnected = group.allSatisfy(\.notConnected)
             let setHere: Bool
             if scope == .allProjects {
                 setHere = false
             } else {
-                setHere = settings.deniedHere(ref) || settings.allowedHere(ref) || settings.slashDisabledHere(ref)
+                setHere = settings.blockedHere(ref) || settings.allowedHere(ref) || settings.slashDisabledHere(ref)
             }
             controls.append(Control(
                 id: "claude.server.\(group[0].name).\(ref.denyRule)",
                 harness: .claude,
                 label: labels.joined(separator: ", "),
                 target: .claudeServer(ref),
-                on: settings.isOn(ref) && (!onlyPlugin || pluginOn) && !notConnected,
+                on: !live.isEmpty,
                 setUp: true,
                 setHere: setHere,
                 lock: notConnected
@@ -478,7 +546,14 @@ struct InventoryLoader {
                 status: group.filter { !$0.notConnected }.compactMap(\.status).first ?? (notConnected ? "Not connected" : nil),
                 groupKeys: keys,
                 definition: primary.definition,
-                kind: group.contains(where: { $0.kind == "MCP" }) ? "MCP" : group[0].kind
+                kind: group.contains(where: { $0.kind == "MCP" }) ? "MCP" : group[0].kind,
+                sources: group.filter { !$0.notConnected }.map { source in
+                    ServerSource(
+                        name: source.plugin.map { "plugin:\($0.name):\(source.name)" } ?? source.name,
+                        kind: source.sourceKind, status: source.status
+                    )
+                },
+                liveNames: live
             ))
         }
         return controls
@@ -751,11 +826,6 @@ struct InventoryLoader {
         return titleCase(names.first ?? "Unknown")
     }
 
-    private static func titleCase(_ raw: String) -> String {
-        raw.split(whereSeparator: { $0 == "-" || $0 == "_" || $0 == " " })
-            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
-            .joined(separator: " ")
-    }
 
     /// In a project, offers to add a service to a tool that doesn't have it, when a
     /// definition exists that's safe to copy.
@@ -791,6 +861,34 @@ struct InventoryLoader {
                 ))
             }
             return service
+        }
+    }
+
+    /// Claude servers another tool could have too. Turning one on adds it to the project.
+    private func addable(_ harness: Harness, claude: [Control], existing: [Control], scope: Scope) -> [Control] {
+        let codexConfig = TOMLDocument((try? String(contentsOf: paths.codexConfig, encoding: .utf8)) ?? "")
+        let lock = harness == .codex ? codexLock(scope: scope, global: codexConfig) : nil
+        let taken = Set(existing.filter { $0.kind != "Plugin" }.flatMap(\.groupKeys))
+        return claude.compactMap { control in
+            guard case .claudeServer(let ref) = control.target, ref.hasStandaloneSource, control.kind == "MCP",
+                  let definition = control.definition, definition.portable,
+                  definition.url != nil || definition.command != nil,
+                  taken.isDisjoint(with: control.groupKeys),
+                  let name = ref.allowableNames.sorted(by: { ($0.count, $0) < ($1.count, $1) }).first else { return nil }
+            return Control(
+                id: "\(harness.rawValue).add.\(name)",
+                harness: harness,
+                label: "Not set up",
+                target: harness == .codex
+                    ? .codexServer(name: name, definition: definition, definedGlobally: false)
+                    : .antigravityServer(name: name, definition: definition, definedGlobally: false),
+                on: false,
+                setUp: false,
+                setHere: false,
+                lock: lock,
+                groupKeys: ["name:\(normalize(name))"],
+                definition: definition
+            )
         }
     }
 
@@ -844,7 +942,7 @@ struct InventoryLoader {
         return stored == .off ? .off : .userInvocableOnly
     }
 
-    private func loadSkills(scope: Scope, settings: ClaudeSettings) -> [SkillItem] {
+    private func loadSkills(scope: Scope, settings: ClaudeSettings, counts: Bool) -> [SkillItem] {
         let user = overrides(settings.user)
         let shared = overrides(settings.shared)
         let local = overrides(settings.local)
@@ -865,12 +963,13 @@ struct InventoryLoader {
                 tokens: front.disablesModelInvocation ? 0 : front.tokens,
                 lock: lock,
                 state: Self.effective(stored: stored, lock: lock),
-                setHere: local[key] != nil
+                setHere: local[key] != nil,
+                detail: front.description
             )
         }
         .sorted { $0.key.lowercased() < $1.key.lowercased() }
 
-        if scope == .allProjects { fillSkillProjects(&items, user: user) }
+        if scope == .allProjects && counts { fillSkillProjects(&items, user: user) }
         return items
     }
 
@@ -894,6 +993,13 @@ struct InventoryLoader {
 }
 
 // MARK: - Helpers
+
+func titleCase(_ raw: String) -> String {
+    let known = ["github": "GitHub", "lsp": "LSP", "ai": "AI", "api": "API", "pdf": "PDF", "ui": "UI", "repl": "REPL", "mcp": "MCP"]
+    return raw.split(whereSeparator: { $0 == "-" || $0 == "_" || $0 == " " })
+        .map { known[$0.lowercased()] ?? $0.prefix(1).uppercased() + $0.dropFirst() }
+        .joined(separator: " ")
+}
 
 func normalize(_ name: String) -> String {
     var value = name.lowercased()

@@ -77,6 +77,8 @@ final class ConfigWriter {
         return done
     }
 
+    private func fileExists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
     private func guardWritable(_ url: URL) throws {
         if readOnly { throw LoadoutError.readOnly(url.lastPathComponent) }
     }
@@ -91,8 +93,11 @@ final class ConfigWriter {
     /// empty deletes the file, along with its folder if that's now empty too.
     func editJSON(_ url: URL, removeIfEmpty: Bool = false, _ mutate: (inout [String: Any]) -> Void) throws {
         try guardWritable(url)
-        var json = try readJSONObject(url)
+        let before = try readJSONObject(url)
+        var json = before
         mutate(&json)
+        // Nothing to change means nothing to write, or to undo.
+        if NSDictionary(dictionary: before).isEqual(to: json), !json.isEmpty || !fileExists(url) { return }
         capture(url)
         if json.isEmpty && removeIfEmpty {
             try deleteFile(url)

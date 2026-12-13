@@ -40,14 +40,17 @@ enum Harness: String, CaseIterable, Codable, Identifiable {
 /// Every path Loadout reads or writes, rooted at a home folder so tests can use a fake one.
 struct Paths {
     let home: URL
+    /// The Claude login folder in use. Nil is the standard `~/.claude`.
+    var profile: ClaudeProfile?
 
     private func at(_ relative: String) -> URL { home.appendingPathComponent(relative) }
 
     var claudeSettings: URL { at(".claude/settings.json") }
-    var claudeJson: URL { at(".claude.json") }
+    var claudeJson: URL { profile?.json ?? at(".claude.json") }
     var installedPlugins: URL { at(".claude/plugins/installed_plugins.json") }
     var userSkills: URL { at(".claude/skills") }
-    var claudeSessions: URL { at(".claude/projects") }
+    var claudeSessions: URL { profile?.configDir.appendingPathComponent("projects") ?? at(".claude/projects") }
+    var openSessions: URL { profile?.configDir.appendingPathComponent("sessions") ?? at(".claude/sessions") }
     var codexDir: URL { at(".codex") }
     var codexConfig: URL { at(".codex/config.toml") }
     var antigravityDir: URL { at(".gemini/config") }
@@ -82,6 +85,8 @@ struct ServerDefinition: Hashable {
     var args: [String] = []
     /// False when copying it to another tool would spread a secret or break a path.
     var portable = true
+    /// True when signing in happens in a browser, so there can be several logins.
+    var signsIn = false
 
     var commandLine: [String]? { command.map { [$0] + args } }
 
@@ -102,8 +107,9 @@ struct ServerDefinition: Hashable {
         command = json["command"] as? String
         args = json["args"] as? [String] ?? []
         let hasEnv = !(json["env"] as? [String: Any] ?? [:]).isEmpty
-        let hasHeaders = !(json["headers"] as? [String: Any] ?? [:]).isEmpty
+        let hasHeaders = !(json["headers"] as? [String: Any] ?? [:]).isEmpty || json["headersHelper"] != nil
         portable = !hasEnv && !hasHeaders && Self.argsArePortable(args, url: url)
+        signsIn = url != nil && !hasHeaders
     }
 
     init(url: String? = nil, command: String? = nil, args: [String] = [], portable: Bool = true) {
@@ -156,6 +162,23 @@ enum ClaudeRule: Hashable {
     }
 }
 
+/// One entry that can serve a server: each has its own login.
+struct ServerSource: Hashable {
+    enum Kind: Hashable {
+        /// An MCP entry of the user's own that signs in through a browser.
+        case account
+        /// An entry that signs in with a token, a header or no login at all.
+        case fixed
+        /// Follows whichever Claude login the session was started with.
+        case connector
+        case plugin
+    }
+
+    let name: String
+    let kind: Kind
+    var status: String?
+}
+
 /// Everything known about one server as Claude Code sees it, across sources.
 struct ClaudeServerRef: Hashable {
     /// Names as they appear in `/mcp` and in deny entries.
@@ -169,6 +192,15 @@ struct ClaudeServerRef: Hashable {
     var denyRule: ClaudeRule
     var ownerPlugins: Set<String> = []
     var hasStandaloneSource = false
+
+    /// Stays the same whichever entries exist, so a client can point at a service.
+    var key: String {
+        switch denyRule {
+        case .url(let value): return "url:\(value)"
+        case .command(let value): return "cmd:\(value.joined(separator: " "))"
+        case .name(let value): return "name:\(value)"
+        }
+    }
 }
 
 enum ClaudeRules {
@@ -179,12 +211,18 @@ enum ClaudeRules {
         return value.range(of: "^\(escaped)$", options: .regularExpression) != nil
     }
 
+    /// `https://mcp.miro.com/*` also covers the bare `https://mcp.miro.com`.
+    static func url(_ pattern: String, covers url: String) -> Bool {
+        if glob(pattern, matches: url) { return true }
+        return URLComponents(string: url)?.path.isEmpty == true && glob(pattern, matches: url + "/")
+    }
+
     static func entry(_ entry: [String: Any], matches ref: ClaudeServerRef, forAllow: Bool) -> Bool {
         if let name = entry["serverName"] as? String {
             return (forAllow ? ref.allowableNames : ref.names).contains(name)
         }
         if let pattern = entry["serverUrl"] as? String {
-            return ref.urls.contains { glob(pattern, matches: $0) }
+            return ref.urls.contains { url(pattern, covers: $0) }
         }
         if let command = entry["serverCommand"] as? [String] {
             return ref.command == command
@@ -194,6 +232,17 @@ enum ClaudeRules {
 
     static func anyMatch(_ entries: [[String: Any]], _ ref: ClaudeServerRef, forAllow: Bool) -> Bool {
         entries.contains { entry($0, matches: ref, forAllow: forAllow) }
+    }
+
+    /// The names a deny list blocks. A URL or command rule blocks them all, a name rule
+    /// only its own, which is how one login out of several is picked.
+    static func denied(_ entries: [[String: Any]], _ ref: ClaudeServerRef) -> Set<String> {
+        var result = Set<String>()
+        for item in entries where entry(item, matches: ref, forAllow: false) {
+            guard let name = item["serverName"] as? String else { return ref.names }
+            result.insert(name)
+        }
+        return result
     }
 }
 
@@ -215,16 +264,23 @@ struct ClaudeSettings {
 
     var slashDisabled: Set<String> { Set(projectEntry["disabledMcpServers"] as? [String] ?? []) }
 
-    func deniedByUser(_ ref: ClaudeServerRef) -> Bool {
-        ClaudeRules.anyMatch(list(user, "deniedMcpServers"), ref, forAllow: false)
+    private func deniesAll(_ file: [String: Any], _ ref: ClaudeServerRef) -> Bool {
+        let denied = ClaudeRules.denied(list(file, "deniedMcpServers"), ref)
+        return !denied.isEmpty && denied.isSuperset(of: ref.names)
     }
 
-    func deniedByShared(_ ref: ClaudeServerRef) -> Bool {
-        ClaudeRules.anyMatch(list(shared, "deniedMcpServers"), ref, forAllow: false)
-    }
+    func deniedByUser(_ ref: ClaudeServerRef) -> Bool { deniesAll(user, ref) }
+    func deniedByShared(_ ref: ClaudeServerRef) -> Bool { deniesAll(shared, ref) }
 
     func deniedHere(_ ref: ClaudeServerRef) -> Bool {
         ClaudeRules.anyMatch(list(local, "deniedMcpServers"), ref, forAllow: false)
+    }
+
+    /// The project's own deny list blocks the server itself, not just some of its logins.
+    func blockedHere(_ ref: ClaudeServerRef) -> Bool {
+        list(local, "deniedMcpServers").contains {
+            (ref.names.count == 1 || $0["serverName"] == nil) && ClaudeRules.entry($0, matches: ref, forAllow: false)
+        }
     }
 
     func allowedAbove(_ ref: ClaudeServerRef) -> Bool {
@@ -240,11 +296,22 @@ struct ClaudeSettings {
         !slashDisabled.isDisjoint(with: ref.names)
     }
 
-    /// Deny always wins. With no allowlist anywhere, everything else is allowed.
-    func isOn(_ ref: ClaudeServerRef) -> Bool {
-        if deniedByUser(ref) || deniedByShared(ref) || deniedHere(ref) || slashDisabledHere(ref) { return false }
-        return !allowlistActive || allowedAbove(ref) || allowedHere(ref)
+    func isAllowed(_ ref: ClaudeServerRef) -> Bool {
+        !allowlistActive || allowedAbove(ref) || allowedHere(ref)
     }
+
+    /// The entries that will connect. Deny always wins, and each entry can be denied alone.
+    func liveNames(_ ref: ClaudeServerRef) -> Set<String> {
+        guard isAllowed(ref) else { return [] }
+        var live = ref.names.subtracting(slashDisabled)
+        for file in [user, shared, local] {
+            live.subtract(ClaudeRules.denied(list(file, "deniedMcpServers"), ref))
+        }
+        return live
+    }
+
+    /// With no allowlist anywhere, everything not denied is allowed.
+    func isOn(_ ref: ClaudeServerRef) -> Bool { !liveNames(ref).isEmpty }
 
     func pluginEnabled(_ id: String) -> Bool {
         for file in [local, shared, user] {
@@ -304,6 +371,11 @@ struct Control: Identifiable, Hashable {
     var groupKeys: Set<String> = []
     var definition: ServerDefinition?
     var kind: String = "MCP"
+    /// Claude Code servers only: every entry behind this one, and the ones that connect.
+    var sources: [ServerSource] = []
+    var liveNames: Set<String> = []
+    /// What a plugin says about itself.
+    var detail: String?
 }
 
 struct PluginSkillInfo: Identifiable, Hashable {
@@ -423,6 +495,7 @@ struct SkillItem: Identifiable, Hashable {
     let lock: SkillLock?
     let state: SkillOverride
     let setHere: Bool
+    var detail = ""
     var projects: [ProjectOverride] = []
 }
 
@@ -463,6 +536,8 @@ struct ToolCounts: Equatable {
 
 struct Inventory {
     var services: [Service] = []
+    /// What each available tool lists: its plugins and MCPs, one row each.
+    var items: [Harness: [ToolItem]] = [:]
     /// Every available tool, hidden ones too, so a hidden chip still has its number.
     var toolCounts: [Harness: ToolCounts] = [:]
     var skills: [SkillItem] = []
@@ -515,15 +590,60 @@ struct AppState: Codable {
     var presets: [Preset] = []
     /// Connector name → URL, remembered so a connector stays listed when it's offline.
     var connectors: [String: String] = [:]
+    /// Server name → status, for the standard Claude login.
     var connectorStatus: [String: String] = [:]
+    /// The same for every other Claude login folder, by its id.
+    var profileStatus: [String: [String: String]] = [:]
+    /// Entries that have connected before. One that then asks for a sign-in has expired.
+    var connectedOnce: Set<String> = []
     /// Projects that have skills linked for other tools, kept in sync on default changes.
     var linkedProjects: [String] = []
     /// Project → Antigravity servers turned off there. Antigravity has no working
     /// per-project off, so the entry is removed and remembered here to restore on On.
     var antigravityOff: [String: [String: StoredDefinition]] = [:]
     var migrationBackup: String?
+    /// Folder with every file as it was before everything went off globally.
+    var globalOffBackup: String?
     var selectedProject: String?
     var extraProjects: [String] = []
+    /// Projects taken off the list by hand.
+    var hiddenProjects: [String] = []
+    var clients: [Client] = []
+    /// Project → client id.
+    var projectClients: [String: String] = [:]
+    /// Project → service key → the login it uses instead of its client's.
+    var projectLogins: [String: [String: String]] = [:]
+    /// Entry name → what the user calls that login.
+    var loginLabels: [String: LoginLabel] = [:]
+    var dismissedHints: Set<String> = []
+
+    init() {}
+
+    /// Every key is optional, so a file from an older version still loads.
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        func read<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T {
+            try box.decodeIfPresent(T.self, forKey: key) ?? fallback
+        }
+        harnesses = try read(.harnesses, [:])
+        presets = try read(.presets, [])
+        connectors = try read(.connectors, [:])
+        connectorStatus = try read(.connectorStatus, [:])
+        profileStatus = try read(.profileStatus, [:])
+        connectedOnce = try read(.connectedOnce, [])
+        linkedProjects = try read(.linkedProjects, [])
+        antigravityOff = try read(.antigravityOff, [:])
+        migrationBackup = try box.decodeIfPresent(String.self, forKey: .migrationBackup)
+        globalOffBackup = try box.decodeIfPresent(String.self, forKey: .globalOffBackup)
+        selectedProject = try box.decodeIfPresent(String.self, forKey: .selectedProject)
+        extraProjects = try read(.extraProjects, [])
+        hiddenProjects = try read(.hiddenProjects, [])
+        clients = try read(.clients, [])
+        projectClients = try read(.projectClients, [:])
+        projectLogins = try read(.projectLogins, [:])
+        loginLabels = try read(.loginLabels, [:])
+        dismissedHints = try read(.dismissedHints, [])
+    }
 
     struct StoredDefinition: Codable {
         var url: String?

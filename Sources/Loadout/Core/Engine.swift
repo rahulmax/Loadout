@@ -58,11 +58,15 @@ final class Engine {
                 Self.store(&json, "enabledPlugins", map.isEmpty ? nil : map)
             }
         case .claudeServer(let ref):
+            // On by default still means on with the right login.
+            let onAbove = try loader.claudeSettings(scope: scope).allowedAbove(ref)
+            let others = onAbove ? otherLogins(ref, project: project) : []
             try editLocal(project) { json in
                 Self.remove(&json, "allowedMcpServers", ref, forAllow: true)
                 Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
+                Self.deny(&json, names: others)
             }
-            try clearSlashDisable(ref, project: project)
+            try clearSlashDisable(ref.names, project: project)
         case .codexPlugin(let id):
             try resetCodex(["plugins", id], project: project)
         case .codexApp(let id):
@@ -126,9 +130,11 @@ final class Engine {
             try setClaudeServerDefault(ref, on: on, settings: settings)
             return
         }
+        let others = otherLogins(ref, project: project)
         try editLocal(project) { json in
             if on {
                 Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
+                Self.deny(&json, names: others)
                 if settings.allowlistActive && !settings.allowedAbove(ref),
                    !ClaudeRules.anyMatch(json["allowedMcpServers"] as? [[String: Any]] ?? [], ref, forAllow: true),
                    let rule = ref.allowRule {
@@ -138,14 +144,141 @@ final class Engine {
                 }
             } else {
                 Self.remove(&json, "allowedMcpServers", ref, forAllow: true)
+                // One rule for the whole service replaces any that picked a login.
+                Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
                 var deny = json["deniedMcpServers"] as? [[String: Any]] ?? []
-                if !ClaudeRules.anyMatch(deny, ref, forAllow: false) {
-                    deny.append(ref.denyRule.json)
-                    json["deniedMcpServers"] = deny
+                deny.append(ref.denyRule.json)
+                json["deniedMcpServers"] = deny
+            }
+        }
+        if on { try clearSlashDisable(ref.names, project: project) }
+    }
+
+    private static func deny(_ json: inout [String: Any], names: Set<String>) {
+        guard !names.isEmpty else { return }
+        var deny = json["deniedMcpServers"] as? [[String: Any]] ?? []
+        for name in names.sorted() { deny.append(["serverName": name]) }
+        json["deniedMcpServers"] = deny
+    }
+
+    /// Every entry for this service except the one the project signs in with. Claude Code
+    /// connects all of them otherwise, so the wrong client's account could answer.
+    private func otherLogins(_ ref: ClaudeServerRef, project: String) -> Set<String> {
+        guard let picked = state.login(ref.key, project: project) else { return [] }
+        var names = ref.names
+        if case .url(let pattern)? = ref.allowRule {
+            for profile in paths.allProfilePaths {
+                let servers = (try? readJSONObject(profile.claudeJson))?["mcpServers"] as? [String: [String: Any]] ?? [:]
+                for (name, raw) in servers {
+                    if let url = raw["url"] as? String, ClaudeRules.url(pattern, covers: url) { names.insert(name) }
                 }
             }
         }
-        if on { try clearSlashDisable(ref, project: project) }
+        names.remove(picked.name)
+        return names
+    }
+
+    // MARK: Rows
+
+    /// A plugin's own servers are allowed with it, or Claude Code would block them.
+    func setItem(_ item: ToolItem, on: Bool, scope: Scope) throws {
+        for control in item.controls where control.lock == nil { try set(control, on: on, scope: scope) }
+        for control in item.companions where control.lock == nil { try set(control, on: on, scope: scope) }
+    }
+
+    func resetItem(_ item: ToolItem, scope: Scope) throws {
+        for control in item.controls + item.companions where control.setHere { try reset(control, scope: scope) }
+    }
+
+    // MARK: Logins
+
+    /// Nil goes back to the client's login.
+    func pickLogin(_ name: String?, key: String, project: String) throws {
+        state.projectLogins[project, default: [:]][key] = name
+        // Picking what the client already uses isn't a choice of its own.
+        if let name, state.client(of: project)?.logins[key] == name { state.projectLogins[project]?[key] = nil }
+        if state.projectLogins[project]?.isEmpty == true { state.projectLogins[project] = nil }
+        try state.save(paths)
+        try applyLogins(project: project, keys: [key])
+    }
+
+    func setClientLogin(_ name: String?, key: String, client id: String) throws {
+        guard let index = state.clients.firstIndex(where: { $0.id == id }) else { return }
+        state.clients[index].logins[key] = name
+        try state.save(paths)
+        for project in projects(of: id) where state.projectLogins[project]?[key] == nil {
+            try applyLogins(project: project, keys: [key])
+        }
+    }
+
+    func projects(of client: String) -> [String] {
+        state.projectClients.filter { $0.value == client }.map(\.key).sorted()
+            .filter { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    func assign(_ project: String, to client: String?) throws {
+        let before = Set(state.client(of: project)?.logins.keys.map { $0 } ?? [])
+        state.projectClients[project] = client
+        try state.save(paths)
+        let after = Set(state.client(of: project)?.logins.keys.map { $0 } ?? [])
+        try applyLogins(project: project, keys: before.union(after))
+    }
+
+    /// Rewrites the rules of services that are on, so the right login connects.
+    func applyLogins(project: String, keys: Set<String>) throws {
+        guard !keys.isEmpty else { return }
+        let scope = Scope.project(project)
+        let settings = try loader.claudeSettings(scope: scope)
+        let items = try loader.load(scope: scope, counts: false).items[.claude] ?? []
+        for control in items.flatMap(\.controls) {
+            guard case .claudeServer(let ref) = control.target, keys.contains(ref.key), control.lock == nil,
+                  settings.isAllowed(ref), !settings.blockedHere(ref) else { continue }
+            try setClaudeServer(ref, on: true, scope: scope)
+        }
+    }
+
+    /// Adds an entry for one more login and returns its name. The new entry copies how
+    /// the existing one signs in, so a service with an app id of its own keeps working.
+    func addLoginEntry(_ name: String, ref: ClaudeServerRef, in profile: Paths) throws {
+        var entry: [String: Any] = [:]
+        for source in paths.allProfilePaths where entry.isEmpty {
+            let servers = (try? readJSONObject(source.claudeJson))?["mcpServers"] as? [String: [String: Any]] ?? [:]
+            for (_, raw) in servers.sorted(by: { $0.key < $1.key }) {
+                guard let url = raw["url"] as? String, ref.urls.contains(url), ServerDefinition(json: raw).signsIn else { continue }
+                entry = raw
+                break
+            }
+        }
+        if entry.isEmpty {
+            guard let url = ref.urls.sorted().first else { return }
+            entry = ["type": "http", "url": url]
+        }
+        try editServers(profile) { servers in if servers[name] == nil { servers[name] = entry } }
+    }
+
+    func removeLoginEntry(_ name: String, in profile: Paths) throws {
+        try editServers(profile) { $0.removeValue(forKey: name) }
+    }
+
+    private func editServers(_ profile: Paths, _ change: @escaping (inout [String: Any]) -> Void) throws {
+        try writer.editJSONTargeted(profile.claudeJson, { json in
+            var servers = json["mcpServers"] as? [String: Any] ?? [:]
+            change(&servers)
+            json["mcpServers"] = servers
+        }, inverse: { _ in })
+    }
+
+    // MARK: Clients and projects
+
+    /// Turns on a set of rows, such as a client's usual tools. The rest stay as they are.
+    func turnOn(_ ids: Set<String>, project: String) throws {
+        let scope = Scope.project(project)
+        let inventory = try loader.load(scope: scope, counts: false)
+        for item in inventory.items[.claude] ?? [] where ids.contains(item.id) && !item.on {
+            try setItem(item, on: true, scope: scope)
+        }
+        let skills = inventory.skills.filter { ids.contains("skill.\($0.key)") && $0.state != .on && $0.lock == nil }
+        if !skills.isEmpty { try setSkills(skills, to: .on, scope: scope) }
     }
 
     private func setClaudeServerDefault(_ ref: ClaudeServerRef, on: Bool, settings: ClaudeSettings) throws {
@@ -170,17 +303,21 @@ final class Engine {
         }
     }
 
-    /// Takes a server off `/mcp`'s per-project list. `~/.claude.json` is rewritten by
-    /// running sessions all the time, so undo re-adds the names instead of restoring it.
-    private func clearSlashDisable(_ ref: ClaudeServerRef, project: String) throws {
-        let settings = try loader.claudeSettings(scope: .project(project))
-        let removed = settings.slashDisabled.intersection(ref.names)
-        guard !removed.isEmpty else { return }
-        try writer.editJSONTargeted(paths.claudeJson, { json in
-            Self.updateSlashList(&json, project: project) { $0.removeAll { removed.contains($0) } }
-        }, inverse: { json in
-            Self.updateSlashList(&json, project: project) { $0.append(contentsOf: removed.sorted()) }
-        })
+    /// Takes servers off `/mcp`'s per-project list, whichever Claude login wrote it.
+    /// `~/.claude.json` is rewritten by running sessions all the time, so undo re-adds
+    /// the names instead of restoring it.
+    func clearSlashDisable(_ names: Set<String>, project: String) throws {
+        for profile in paths.allProfilePaths {
+            guard let claude = try? readJSONObject(profile.claudeJson) else { continue }
+            let entry = (claude["projects"] as? [String: [String: Any]])?[project]
+            let removed = names.intersection(entry?["disabledMcpServers"] as? [String] ?? [])
+            guard !removed.isEmpty else { continue }
+            try writer.editJSONTargeted(profile.claudeJson, { json in
+                Self.updateSlashList(&json, project: project) { $0.removeAll { removed.contains($0) } }
+            }, inverse: { json in
+                Self.updateSlashList(&json, project: project) { $0.append(contentsOf: removed.sorted()) }
+            })
+        }
     }
 
     private static func updateSlashList(_ json: inout [String: Any], project: String, _ change: (inout [String]) -> Void) {
@@ -489,8 +626,12 @@ enum Migration {
             if let rule = ref.allowRule, let label = ref.names.sorted().first { add(rule, label) }
         }
 
-        let claude = try readJSONObject(paths.claudeJson)
-        for (path, raw) in claude["projects"] as? [String: [String: Any]] ?? [:] {
+        _ = try readJSONObject(paths.claudeJson)
+        let known = paths.allProfilePaths.flatMap { profile -> [(String, [String: Any])] in
+            let claude = (try? readJSONObject(profile.claudeJson)) ?? [:]
+            return (claude["projects"] as? [String: [String: Any]] ?? [:]).map { ($0.key, $0.value) }
+        }
+        for (path, raw) in known {
             var projectServers = Set((raw["mcpServers"] as? [String: Any] ?? [:]).keys)
             if let json = try? readJSONObject(paths.projectMcp(path)) {
                 projectServers.formUnion((json["mcpServers"] as? [String: Any] ?? [:]).keys)
