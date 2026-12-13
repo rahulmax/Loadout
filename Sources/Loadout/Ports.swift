@@ -785,7 +785,7 @@ private struct PortRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .accessibilityLabel("localhost:\(entry.port), \(name)")
+        .accessibilityLabel("localhost:\(String(entry.port)), \(name)")
         .accessibilityValue(health == .healthy ? "Responding" : health == .unhealthy ? "No reply" : "Checking")
     }
 }

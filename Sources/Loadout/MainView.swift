@@ -43,6 +43,8 @@ struct MainView: View {
             Footer(store: store)
         }
         .background(Theme.panel)
+        .disabled(store.dialog != nil)
+        .accessibilityHidden(store.dialog != nil)
         .overlayPreferenceValue(PopupAnchor.self) { anchors in
             GeometryReader { space in
                 if let popup = store.popup, let anchor = anchors[popup] {

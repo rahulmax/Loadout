@@ -92,6 +92,7 @@ final class AppStore: ObservableObject {
     private struct UndoEntry {
         let change: ConfigWriter.Change
         let stateBefore: AppState
+        let stateAfter: AppState
         let message: String
     }
 
@@ -615,8 +616,8 @@ final class AppStore: ObservableObject {
         do {
             try work()
             let change = writer.finishChange()
-            if !change.isEmpty {
-                undoStack.append(UndoEntry(change: change, stateBefore: before, message: message))
+            if !change.isEmpty || engine.state.choicesDiffer(from: before) {
+                undoStack.append(UndoEntry(change: change, stateBefore: before, stateAfter: engine.state, message: message))
                 canUndo = true
             }
             lastError = nil
@@ -653,8 +654,11 @@ final class AppStore: ObservableObject {
         do {
             try writer.undo(entry.change)
             _ = writer.finishChange()
-            engine.state = entry.stateBefore
+            engine.state.revert(from: entry.stateBefore, to: entry.stateAfter)
             saveState()
+            // Undoing an add takes the project away, so there's nothing left to show.
+            let added = Set(entry.stateAfter.extraProjects).subtracting(entry.stateBefore.extraProjects)
+            if let open = page.scope.projectPath, added.contains(open) { self.open(.global) }
             changeMessage = "Undid: \(entry.message)"
             note = Note(text: "\(changeMessage).")
             reload()
@@ -806,10 +810,10 @@ final class AppStore: ObservableObject {
         let name = (path as NSString).lastPathComponent
         dialog = nil
         page = .project(path)
-        if !engine.state.extraProjects.contains(path) { engine.state.extraProjects.append(path) }
         engine.state.hiddenProjects.removeAll { $0 == path }
         engine.state.selectedProject = path
         perform("Added \(name)") {
+            if !engine.state.extraProjects.contains(path) { engine.state.extraProjects.append(path) }
             try engine.assign(path, to: client)
             switch start {
             case .nothing: break

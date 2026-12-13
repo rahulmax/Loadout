@@ -168,6 +168,33 @@ final class SignInTests: XCTestCase {
     }
 }
 
+final class RevertTests: XCTestCase {
+    func testUndoLeavesWhatCameAfterAlone() {
+        var before = AppState()
+        before.selectedProject = "/a"
+        before.projectLogins = ["/a": ["figma": "one"]]
+        var after = before
+        after.projectLogins["/b"] = ["figma": "two"]
+        after.extraProjects = ["/b"]
+
+        var now = after
+        now.selectedProject = "/c"
+        now.extraProjects.append("/c")
+        now.connectorStatus = ["figma": "Connected"]
+        now.loginLabels["figma-dbiz"] = LoginLabel(label: "DBiz", service: "Figma")
+        now.projectLogins["/c"] = ["slack": "three"]
+        now.revert(from: before, to: after)
+
+        XCTAssertEqual(now.projectLogins, ["/a": ["figma": "one"], "/c": ["slack": "three"]])
+        XCTAssertEqual(now.extraProjects, ["/c"])
+        XCTAssertEqual(now.selectedProject, "/c")
+        XCTAssertEqual(now.connectorStatus, ["figma": "Connected"])
+        XCTAssertEqual(now.loginLabels.count, 1)
+        XCTAssertTrue(after.choicesDiffer(from: before))
+        XCTAssertFalse(before.choicesDiffer(from: before))
+    }
+}
+
 final class ProfileTests: XCTestCase {
     private func addProfile(_ f: Fixture, _ name: String, json: [String: Any], shared: Bool = true) throws {
         let dir = f.home.appendingPathComponent(name)

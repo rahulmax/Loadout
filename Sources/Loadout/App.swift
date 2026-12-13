@@ -1,20 +1,40 @@
 import SwiftUI
 import AppKit
 
+/// Plain AppKit on purpose. A SwiftUI app needs a scene, and the only one that fits a
+/// menu bar app, `Settings`, opens an empty window at launch.
 @main
-struct LoadoutApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+enum LoadoutApp {
+    @MainActor private static let delegate = AppDelegate()
 
-    init() {
+    @MainActor static func main() {
         #if DEBUG
         SnapshotRenderer.runIfRequested()
         #endif
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.mainMenu = menu()
+        app.delegate = delegate
+        app.run()
     }
 
-    /// The panel is a window of its own. SwiftUI needs a scene, and this one never shows.
-    var body: some Scene {
-        Settings { EmptyView() }
-            .commands { CommandGroup(replacing: .appSettings) {} }
+    /// Never seen, but the keyboard shortcuts in text fields come from here.
+    @MainActor private static func menu() -> NSMenu {
+        let main = NSMenu()
+        func add(_ title: String, _ items: [(String, Selector, String)]) {
+            let menu = NSMenu(title: title)
+            for (name, action, key) in items { menu.addItem(withTitle: name, action: action, keyEquivalent: key) }
+            let holder = NSMenuItem()
+            holder.submenu = menu
+            main.addItem(holder)
+        }
+        add("Loadout", [("Quit Loadout", #selector(NSApplication.terminate(_:)), "q")])
+        add("Edit", [
+            ("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"),
+            ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
+            ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a"),
+        ])
+        return main
     }
 }
 

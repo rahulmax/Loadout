@@ -646,7 +646,40 @@ struct AppState: Codable {
         dismissedHints = try read(.dismissedHints, [])
     }
 
-    struct StoredDefinition: Codable {
+    /// Takes back one change, and only what it touched. What has happened since, like
+    /// another project being opened or a sign-in being read, stays.
+    mutating func revert(from before: AppState, to after: AppState) {
+        func dictionary<V: Equatable>(_ path: WritableKeyPath<AppState, [String: V]>) {
+            let (old, new) = (before[keyPath: path], after[keyPath: path])
+            for key in Set(old.keys).union(new.keys) where old[key] != new[key] { self[keyPath: path][key] = old[key] }
+        }
+        func value<V: Equatable>(_ path: WritableKeyPath<AppState, V>) {
+            if before[keyPath: path] != after[keyPath: path] { self[keyPath: path] = before[keyPath: path] }
+        }
+        dictionary(\.harnesses)
+        dictionary(\.antigravityOff)
+        dictionary(\.projectClients)
+        dictionary(\.projectLogins)
+        dictionary(\.loginLabels)
+        value(\.presets)
+        value(\.clients)
+        value(\.linkedProjects)
+        value(\.migrationBackup)
+        value(\.globalOffBackup)
+        let added = Set(after.extraProjects).subtracting(before.extraProjects)
+        extraProjects.removeAll(where: added.contains)
+        extraProjects += before.extraProjects.filter { !after.extraProjects.contains($0) && !extraProjects.contains($0) }
+    }
+
+    /// True when the two differ in something `revert` can take back.
+    func choicesDiffer(from other: AppState) -> Bool {
+        harnesses != other.harnesses || antigravityOff != other.antigravityOff || projectClients != other.projectClients
+            || projectLogins != other.projectLogins || loginLabels != other.loginLabels || presets != other.presets
+            || clients != other.clients || linkedProjects != other.linkedProjects || extraProjects != other.extraProjects
+            || migrationBackup != other.migrationBackup || globalOffBackup != other.globalOffBackup
+    }
+
+    struct StoredDefinition: Codable, Equatable {
         var url: String?
         var command: String?
         var args: [String]
