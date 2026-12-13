@@ -12,7 +12,7 @@ enum GlobalOff {
         FileManager.default.fileExists(atPath: folder.appendingPathComponent("files.json").path)
     }
 
-    /// `keep` holds row ids and skill keys that stay on everywhere.
+    /// `keep` holds the row ids that stay on everywhere.
     static func apply(_ engine: Engine, keep: Set<String>, projects: [String], now: Date = Date()) throws -> Summary {
         let paths = engine.paths
         if engine.writer.readOnly { throw LoadoutError.readOnly("settings.json") }
@@ -43,7 +43,7 @@ enum GlobalOff {
                 }
             }
             for skill in global.skills where skill.source == .user {
-                if keep.contains(skill.key) { continue }
+                if keep.contains("skill.\(skill.key)") { continue }
                 if skill.state != .off { summary.turnedOff += 1 }
                 skills[skill.key] = SkillOverride.off.rawValue
             }
@@ -59,7 +59,7 @@ enum GlobalOff {
             for item in inventory.items[.claude] ?? [] where item.on && !keep.contains(item.id) {
                 try engine.setItem(item, on: true, scope: scope)
             }
-            let skills = inventory.skills.filter { $0.source == .user && $0.state != .off && !keep.contains($0.key) }
+            let skills = inventory.skills.filter { $0.source == .user && $0.state != .off && !keep.contains("skill.\($0.key)") }
             for (state, group) in Dictionary(grouping: skills, by: \.state) {
                 try engine.setSkills(group, to: state, scope: scope)
             }

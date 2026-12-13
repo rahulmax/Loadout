@@ -320,10 +320,9 @@ struct InventoryLoader {
         return state.profileStatus[profile.id] ?? [:]
     }
 
-    func installedPlugins() -> [InstalledPluginInfo] {
-        guard let json = try? readJSONObject(paths.installedPlugins),
-              let map = json["plugins"] as? [String: [[String: Any]]] else { return [] }
-        return map.compactMap { id, entries in
+    func installedPlugins(allLogins: Bool = false) -> [InstalledPluginInfo] {
+        let map = (try? readJSONObject(paths.installedPlugins))?["plugins"] as? [String: [[String: Any]]] ?? [:]
+        let installed = map.compactMap { id, entries -> InstalledPluginInfo? in
             // Loadout's own add-on isn't something to switch off from its own list.
             guard let entry = entries.first, id != ReloadAddon.pluginID else { return nil }
             let name = String(id.split(separator: "@", maxSplits: 1).first ?? Substring(id))
@@ -331,7 +330,28 @@ struct InventoryLoader {
                 id: id, name: name,
                 installPath: URL(fileURLWithPath: entry["installPath"] as? String ?? "")
             )
-        }.sorted { $0.id < $1.id }
+        }
+        return (installed + syncedPlugins(allLogins: allLogins)).sorted { $0.id < $1.id }
+    }
+
+    /// Plugins added on claude.ai. Claude Code copies them to `synced/<org>_<account>/<name>`
+    /// and loads the signed-in account's, but never lists them in `installed_plugins.json`.
+    private func syncedPlugins(allLogins: Bool) -> [InstalledPluginInfo] {
+        let fm = FileManager.default
+        var found: [String: InstalledPluginInfo] = [:]
+        for login in allLogins ? paths.allProfilePaths : [paths] {
+            guard let account = (try? readJSONObject(login.claudeJson))?["oauthAccount"] as? [String: Any],
+                  let org = account["organizationUuid"] as? String,
+                  let user = account["accountUuid"] as? String else { continue }
+            let folder = paths.syncedPlugins.appendingPathComponent("\(org)_\(user)")
+            for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] {
+                let path = folder.appendingPathComponent(name)
+                guard fm.fileExists(atPath: path.appendingPathComponent(".claude-plugin/plugin.json").path) else { continue }
+                let id = "\(name)@synced"
+                found[id] = InstalledPluginInfo(id: id, name: name, installPath: path)
+            }
+        }
+        return Array(found.values)
     }
 
     /// A plugin's `.mcp.json` is either `{mcpServers: {…}}` or the servers directly.
@@ -464,7 +484,8 @@ struct InventoryLoader {
         var controls: [Control] = []
         var sources = standaloneSources(scope: scope, claude: claude) + connectorSources()
 
-        for plugin in installedPlugins() {
+        // The global switch covers every login, so the global list shows every login's.
+        for plugin in installedPlugins(allLogins: scope == .allProjects) {
             let enabled = settings.pluginEnabled(plugin.id)
             let skills = skillFolders(in: plugin.installPath.appendingPathComponent("skills")).map { folder -> PluginSkillInfo in
                 let front = SkillFrontmatter(file: folder.appendingPathComponent("SKILL.md"))

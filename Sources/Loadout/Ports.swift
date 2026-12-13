@@ -637,93 +637,6 @@ final class PortsStore: ObservableObject {
     }
 }
 
-// MARK: - Views
-
-struct TwoStepConfirmButton: View {
-    let idleLabel: String
-    let confirmLabel: String
-    let systemImage: String
-    let action: () -> Void
-
-    @State private var awaitingConfirm = false
-    @State private var resetTask: Task<Void, Never>?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Button {
-            if awaitingConfirm {
-                resetTask?.cancel()
-                awaitingConfirm = false
-                action()
-            } else {
-                awaitingConfirm = true
-                resetTask?.cancel()
-                resetTask = Task {
-                    try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    if !Task.isCancelled { awaitingConfirm = false }
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                ZStack {
-                    if awaitingConfirm {
-                        Image(systemName: "exclamationmark.triangle.fill").transition(.iconSwap)
-                    } else {
-                        Image(systemName: systemImage).transition(.iconSwap)
-                    }
-                }
-                .font(.system(size: 10, weight: .semibold))
-                ZStack {
-                    // Holds the idle width, so a shorter confirm label can't pull the
-                    // button out from under the cursor between the two clicks.
-                    Text(idleLabel).hidden()
-                    if awaitingConfirm {
-                        Text(confirmLabel).transition(.textSwap)
-                    } else {
-                        Text(idleLabel).transition(.textSwap)
-                    }
-                }
-            }
-            .animation(reduceMotion ? nil : Motion.reveal, value: awaitingConfirm)
-        }
-        .buttonStyle(CapsuleButtonStyle(emphasized: awaitingConfirm))
-    }
-}
-
-/// Neutral pill button. Uses primary/background so it inverts correctly in light and dark mode.
-struct CapsuleButtonStyle: ButtonStyle {
-    var emphasized = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        CapsuleButtonBody(configuration: configuration, emphasized: emphasized)
-    }
-
-    private struct CapsuleButtonBody: View {
-        let configuration: Configuration
-        let emphasized: Bool
-        @State private var hovering = false
-
-        var body: some View {
-            configuration.label
-                .font(.control)
-                // On the label only. Around the fill too, `.primary` would resolve to
-                // this style, and fill and text would become the same color.
-                .foregroundStyle(emphasized ? AnyShapeStyle(.background) : AnyShapeStyle(.primary))
-                .padding(.horizontal, 10)
-                .frame(height: 24)
-                .background(
-                    Capsule().fill(emphasized ? AnyShapeStyle(Color.primary) : AnyShapeStyle(hovering ? Theme.hoverStrong.opacity(1.5) : Theme.hoverStrong))
-                )
-                .contentShape(Capsule())
-                .scaleEffect(configuration.isPressed ? 0.96 : 1)
-                .onHover { hovering = $0 }
-                .animation(Motion.press, value: configuration.isPressed)
-                .animation(Motion.hover, value: hovering)
-                .animation(Motion.hover, value: emphasized)
-        }
-    }
-}
-
 /// Ports that belong to one project.
 struct PortGroup: Identifiable, Hashable {
     /// Nil for servers running outside any project.
@@ -759,329 +672,183 @@ struct PortGroup: Identifiable, Hashable {
     }
 }
 
-/// Always on screen at the top of the panel, so it stays small: up to three servers to a
-/// row. Lists every server whichever project is chosen, because this says what's running
-/// on the machine. Everything else about a server is in its tooltip, and its actions
-/// appear on hover.
-struct PortsSection: View {
+// MARK: - Views
+
+/// Every dev server on the machine, at the bottom of the sidebar. It says what's running,
+/// so it ignores which project is open.
+struct SidebarPorts: View {
     @ObservedObject var store: PortsStore
-    let knownProjects: [String]
-    var onOpenProject: (String) -> Void = { _ in }
+    let known: [String]
+    @Binding var popup: Popup?
 
     @State private var hovering = false
+    @State private var armed = false
+    @State private var armTask: Task<Void, Never>?
     @FocusState private var stopAllFocused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let perRow = 3
-    private static let cellHeight: CGFloat = 26
-    private static let cellGap: CGFloat = 4
-    /// Past this the list scrolls, so a lot of servers can't push the tools off the panel.
-    /// Between two rows on purpose: a row cut in half says there's more.
-    private static let maxListHeight: CGFloat = 133
+    private static let rowHeight: CGFloat = 27
+    /// Past this it scrolls. Half a row shows, which says there's more.
+    private static let maxRows: CGFloat = 6.5
 
-    private var groups: [PortGroup] {
-        PortGroup.make(from: store.ports, known: knownProjects, home: NSHomeDirectory())
-    }
-
-    /// The cells are a fixed height, so the list's height is known without measuring.
-    private var listHeight: CGFloat {
-        let rows = (store.ports.count + Self.perRow - 1) / Self.perRow
-        return CGFloat(rows) * Self.cellHeight + CGFloat(max(0, rows - 1)) * Self.cellGap
-    }
-
-    private var status: String? {
-        if let notice = store.notice { return notice }
-        if store.ports.isEmpty { return store.isScanning ? "Scanning…" : "No dev servers running" }
-        return nil
+    private var rows: [(entry: PortEntry, name: String)] {
+        PortGroup.make(from: store.ports, known: known, home: NSHomeDirectory())
+            .flatMap { group in group.ports.map { ($0, group.path == nil ? $0.processName : group.name) } }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            header
-            if !store.ports.isEmpty {
-                ScrollView {
-                    list
+            HStack {
+                Text("Ports").font(.body13Medium)
+                Spacer()
+                if store.ports.count > 1 {
+                    Button(armed ? "Stop \(store.ports.count)?" : "Stop all", action: stopAll)
+                        .buttonStyle(.plain)
+                        .font(.smallMedium)
+                        .foregroundStyle(armed ? Theme.danger : Theme.accentText)
+                        .focused($stopAllFocused)
+                        .opacity(hovering || armed || stopAllFocused ? 1 : 0)
+                        .help("Stop every server listed here. Asks once first.")
                 }
-                .scrollDisabled(listHeight <= Self.maxListHeight)
-                .scrollIndicators(.automatic)
-                .frame(height: min(listHeight, Self.maxListHeight))
-                .mask {
-                    VStack(spacing: 0) {
-                        Color.black
-                        LinearGradient(
-                            colors: [.black, listHeight > Self.maxListHeight ? .clear : .black],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 14)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            if let notice = store.notice ?? (store.ports.isEmpty ? (store.isScanning ? "Looking…" : "No dev servers running") : nil) {
+                Text(verbatim: notice).font(.small).foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 10).padding(.bottom, 4)
+            }
+            ScrollView {
+                VStack(spacing: 1) {
+                    ForEach(rows, id: \.entry.port) { row in
+                        PortRow(
+                            entry: row.entry, name: row.name, health: store.health[row.entry.port] ?? .unknown,
+                            pending: store.pending[row.entry.port] != nil,
+                            selected: popup == .port(row.entry.port)
+                        ) { popup = .port(row.entry.port) }
+                            .popupAnchor(.port(row.entry.port))
                     }
                 }
-                .padding(.horizontal, Theme.rowInset)
             }
+            .scrollDisabled(CGFloat(rows.count) <= Self.maxRows)
+            .frame(height: min(CGFloat(rows.count), Self.maxRows) * (Self.rowHeight + 1))
         }
-        .padding(.bottom, 10)
+        .padding(10)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .animation(Motion.hover, value: hovering)
-        .animation(reduceMotion ? nil : Motion.reveal, value: store.ports.map(\.port))
-        .onAppear { store.startAutoRefresh() }
-        .onDisappear { store.stopAutoRefresh() }
     }
 
-    private var header: some View {
-        HStack(spacing: 6) {
-            Text("PORTS")
-                .font(.sectionLabel)
-                .tracking(0.6)
-                .foregroundStyle(.secondary)
-            if !store.ports.isEmpty {
-                Text(verbatim: "\(store.ports.count)")
-                    .font(.sectionLabel)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            if let status {
-                Text(verbatim: status)
-                    .font(.rowMeta)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(status)
-            }
-            Spacer(minLength: 6)
-            if store.ports.count > 1 {
-                // Worded, because an × beside a heading looks like it closes the section.
-                TwoStepConfirmButton(
-                    idleLabel: "Stop all",
-                    confirmLabel: "Confirm",
-                    systemImage: "stop.fill",
-                    action: { store.killAll() }
-                )
-                .opacity(hovering || stopAllFocused ? 1 : 0)
-                .focused($stopAllFocused)
-                .help("Stop all \(store.ports.count) servers. Asks once first.")
-                .accessibilityLabel("Stop all \(store.ports.count) servers")
-            }
+    private func stopAll() {
+        armTask?.cancel()
+        if armed {
+            armed = false
+            store.killAll()
+            return
         }
-        .frame(height: 24)
-        .padding(.leading, Theme.gutter)
-        .padding(.trailing, Theme.rowInset + 2)
-    }
-
-    /// One grid, ordered by project, so a row fills up before the next one starts.
-    private var list: some View {
-        LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: Self.cellGap), count: Self.perRow),
-            spacing: Self.cellGap
-        ) {
-            ForEach(groups) { group in
-                ForEach(group.ports) { entry in
-                    PortCell(
-                        entry: entry,
-                        group: group,
-                        location: group.path == nil ? (entry.displayPath ?? entry.processName) : group.subfolder(of: entry),
-                        health: store.health[entry.port] ?? .unknown,
-                        pending: store.pending[entry.port],
-                        onKill: { store.kill(entry) },
-                        onRestart: { store.restart(entry) },
-                        onKillGroup: { store.kill(group: group.ports) },
-                        onOpenProject: group.path.map { path in { onOpenProject(path) } }
-                    )
-                    .frame(height: Self.cellHeight)
-                    .transition(.opacity)
-                }
-            }
+        armed = true
+        armTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled { armed = false }
         }
     }
 }
 
-struct PortCell: View {
+private struct PortRow: View {
     let entry: PortEntry
-    let group: PortGroup
-    /// Subfolder within the group's project.
-    var location: String?
+    let name: String
     let health: PortHealth
-    let pending: PortsStore.PendingAction?
-    let onKill: () -> Void
-    let onRestart: () -> Void
-    let onKillGroup: () -> Void
-    let onOpenProject: (() -> Void)?
-
-    @State private var hovering = false
-    @FocusState private var focused: Part?
-
-    private enum Part { case open, restart, kill }
-
-    /// A plain string first: an Int interpolated into a label gets locale grouping, "38,006".
-    private var address: String { "localhost:\(entry.port)" }
-
-    /// Keyboard users get the same actions as the pointer.
-    private var showsActions: Bool { pending == nil && (hovering || focused != nil) }
-
-    private var details: String {
-        var lines = [address, group.displayPath ?? group.name]
-        if let framework = entry.framework { lines.append(framework) }
-        if let location { lines.append(location) }
-        var process = [entry.processName, "PID \(entry.pid)"]
-        if let uptime = entry.uptime { process.append("up \(uptime)") }
-        lines.append(process.joined(separator: " · "))
-        return lines.joined(separator: "\n")
-    }
-
-    private func open() {
-        if let url = entry.url { NSWorkspace.shared.open(url) }
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Button(action: open) {
-                HStack(spacing: 5) {
-                    HealthDot(health: pending == nil ? health : .checking)
-                    Text(verbatim: ":\(entry.port)")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .lineLimit(1)
-                    if !showsActions, pending == nil {
-                        Text(verbatim: group.name)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focused($focused, equals: .open)
-            .accessibilityLabel(address)
-            .accessibilityValue(details)
-            .accessibilityAction(named: "Restart") { if entry.canRestart { onRestart() } }
-            .accessibilityAction(named: "Kill", onKill)
-            .accessibilityAction(named: "Tools for \(group.name)") { onOpenProject?() }
-
-            if pending != nil {
-                ProgressView().controlSize(.mini).padding(.trailing, 5)
-            } else if showsActions {
-                IconButton(
-                    systemName: "arrow.clockwise",
-                    help: entry.canRestart
-                        ? "Restart: kill and relaunch the same command in the same folder"
-                        : "Can't restart: no known folder for this process",
-                    size: 22,
-                    action: onRestart
-                )
-                .disabled(!entry.canRestart)
-                .focused($focused, equals: .restart)
-                .accessibilityLabel("Restart \(address)")
-                TwoStepIconButton(help: "Kill: SIGTERM, then SIGKILL if it doesn't stop", action: onKill)
-                    .focused($focused, equals: .kill)
-                    .accessibilityLabel("Kill \(address)")
-            }
-        }
-        .padding(.leading, 7)
-        .padding(.trailing, 2)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(hovering ? Theme.hoverStrong : Theme.track)
-        )
-        .opacity(pending == nil ? 1 : 0.6)
-        .help(details)
-        .onHover { hovering = $0 }
-        .animation(Motion.hover, value: hovering)
-        .animation(Motion.hover, value: pending)
-        .contextMenu {
-            Button("Open \(address)", action: open)
-            Button("Restart", action: onRestart).disabled(!entry.canRestart || pending != nil)
-            Button("Kill", action: onKill).disabled(pending != nil)
-            if onOpenProject != nil || group.ports.count > 1 {
-                Divider()
-            }
-            if let onOpenProject {
-                Button("Tools for \(group.name)", action: onOpenProject)
-            }
-            if group.ports.count > 1 {
-                Button("Kill the \(group.ports.count) servers in \(group.name)", action: onKillGroup)
-            }
-        }
-    }
-}
-
-/// An × that asks once before it acts. It appears on hover in a tight row, so one stray
-/// click shouldn't stop a server.
-struct TwoStepIconButton: View {
-    let help: String
+    let pending: Bool
+    let selected: Bool
     let action: () -> Void
-
-    @State private var armed = false
     @State private var hovering = false
-    @State private var resetTask: Task<Void, Never>?
+
+    private var dot: Color {
+        switch health {
+        case .healthy: return Theme.okDot
+        case .unhealthy: return Theme.warnDot
+        case .checking, .unknown: return Theme.switchOff
+        }
+    }
 
     var body: some View {
-        Button {
-            resetTask?.cancel()
-            if armed {
-                armed = false
-                action()
-            } else {
-                armed = true
-                resetTask = Task {
-                    try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    if !Task.isCancelled { armed = false }
-                }
+        Button(action: action) {
+            HStack(spacing: 7) {
+                if pending { ProgressView().controlSize(.mini).frame(width: 7) } else { Circle().fill(dot).frame(width: 7, height: 7) }
+                // Built as a string first: an Int in a label gets grouped, "38,006".
+                Text(verbatim: ":\(entry.port)").font(.body13Medium).foregroundStyle(Theme.text).fixedSize()
+                Text(verbatim: name).font(.body13).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 2)
+                if health == .unhealthy && !pending { Text("No reply").font(.small).foregroundStyle(Theme.warn).fixedSize() }
             }
-        } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(armed ? Color.primary : (hovering ? Theme.hoverStrong : .clear))
-                ZStack {
-                    if armed {
-                        Image(systemName: "exclamationmark")
-                            .foregroundStyle(.background)
-                            .transition(.iconSwap)
-                    } else {
-                        Image(systemName: "xmark")
-                            .foregroundStyle(hovering ? Color.primary : Color.secondary)
-                            .transition(.iconSwap)
-                    }
-                }
-                .font(.system(size: 10, weight: .semibold))
-            }
-            .frame(width: 22, height: 22)
+            .padding(.horizontal, 10)
+            .frame(height: 27)
+            .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(hovering || selected ? Theme.hover : .clear))
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressableButtonStyle())
+        .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .animation(Motion.hover, value: hovering)
-        .animation(Motion.reveal, value: armed)
-        .help(armed ? "Click again to confirm" : help)
+        .accessibilityLabel("localhost:\(entry.port), \(name)")
+        .accessibilityValue(health == .healthy ? "Responding" : health == .unhealthy ? "No reply" : "Checking")
     }
 }
 
-struct HealthDot: View {
-    let health: PortHealth
+struct PortPopup: View {
+    @ObservedObject var store: PortsStore
+    let entry: PortEntry
+    let project: String
+    let close: () -> Void
+    @State private var memory: String?
+
+    private var silent: Bool { store.health[entry.port] == .unhealthy }
 
     var body: some View {
-        StatusDot(color: color)
-            .animation(Motion.hover, value: health)
-            .help(label)
-    }
-
-    private var color: Color {
-        switch health {
-        case .healthy: return .green
-        case .unhealthy: return .red
-        case .checking, .unknown: return .gray
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(verbatim: ":\(entry.port)").font(.pageTitle)
+                Text(verbatim: entry.framework ?? entry.processName).font(.body13).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                Spacer(minLength: 8)
+                if silent {
+                    Icon("lucide-triangle-alert", size: 14).foregroundStyle(Theme.warn)
+                    Text("No reply").font(.body13).foregroundStyle(Theme.warn)
+                }
+            }
+            row("Project", project)
+            if let path = entry.displayPath { row("Folder", path) }
+            if let uptime = entry.uptime { row("Running for", uptime) }
+            row("Memory", memory ?? "…")
+            Hairline()
+            HStack(spacing: 8) {
+                Button("Restart") { store.restart(entry); close() }
+                    .buttonStyle(PushButtonStyle(kind: silent ? .primary : .normal))
+                    .disabled(!entry.canRestart)
+                    .help(entry.canRestart ? "Stops it and runs the same command in the same folder" : "Can’t restart: its folder isn’t known")
+                Button("Open in browser") {
+                    if let url = entry.url { NSWorkspace.shared.open(url) }
+                    close()
+                }
+                .buttonStyle(PushButtonStyle())
+                Spacer(minLength: 8)
+                Button("Stop") { store.kill(entry); close() }.buttonStyle(PushButtonStyle(kind: .danger))
+            }
+        }
+        .padding(14)
+        .frame(width: 340)
+        .task(id: entry.pid) {
+            let pid = entry.pid
+            memory = await Task.detached { PortPopup.memory(of: pid) }.value
         }
     }
 
-    private var label: String {
-        switch health {
-        case .healthy: return "Responding"
-        case .unhealthy: return "Not responding"
-        case .checking: return "Checking…"
-        case .unknown: return "Unknown"
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 12) {
+            Text(verbatim: label).foregroundStyle(Theme.textSecondary)
+            Spacer(minLength: 0)
+            Text(verbatim: value).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
         }
+        .font(.body13)
+    }
+
+    nonisolated private static func memory(of pid: pid_t) -> String {
+        let result = runLoginShell("ps -o rss= -p \(pid)")
+        guard let kilobytes = Int64(result.output.trimmingCharacters(in: .whitespacesAndNewlines)) else { return "Unknown" }
+        return ByteCountFormatter.string(fromByteCount: kilobytes * 1024, countStyle: .memory)
     }
 }

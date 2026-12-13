@@ -1,6 +1,79 @@
 import SwiftUI
 import AppKit
 
+/// What the sidebar has selected.
+enum Page: Hashable {
+    case global
+    case client(String)
+    case project(String)
+
+    var scope: Scope {
+        if case .project(let path) = self { return .project(path) }
+        return .allProjects
+    }
+}
+
+enum ListFilter: String, CaseIterable {
+    case all = "All", on = "On", off = "Off"
+}
+
+/// Signing in to one service, for a client or for one project.
+struct LoginRequest: Hashable {
+    let item: ToolItem
+    var label: String
+    var client: String?
+    /// Set when only this project should use the login.
+    var project: String?
+    /// The entry to sign in again. Nil adds a new one.
+    var entry: String?
+    /// The Claude login folder it's saved in. Empty is the standard one.
+    var profile: String = ""
+
+    var service: String { item.name }
+    var ref: ClaudeServerRef? {
+        if case .claudeServer(let ref)? = item.controls.first?.target { return ref }
+        return nil
+    }
+}
+
+/// A small panel hanging off a control.
+enum Popup: Hashable {
+    /// Which login a service uses, by row id.
+    case login(String)
+    case port(Int)
+}
+
+enum Dialog: Hashable {
+    case addLogin(LoginRequest)
+    case waiting(LoginRequest)
+    case loginFailed(LoginRequest, String)
+    case addProject(String)
+    case client(String?)
+    case usualTools(String)
+    case globalOff
+    case restoreGlobal
+    case presetName
+}
+
+/// How a project added in Loadout starts.
+enum StartWith: Hashable {
+    case usual
+    case nothing
+    case copy(String)
+}
+
+struct SidebarGroup: Identifiable {
+    var id: String { client?.id ?? "none" }
+    let client: Client?
+    let projects: [KnownProject]
+}
+
+struct MenuBarInfo: Equatable {
+    var name = "Global"
+    var count = 0
+    var needsAttention = false
+}
+
 /// Holds what the panel shows. On/off choices are never kept here: every reload reads
 /// them back from each tool's own files, so an edit made elsewhere shows up as it is.
 @MainActor
@@ -10,10 +83,10 @@ final class AppStore: ObservableObject {
     }
 
     struct Note: Equatable {
+        enum Kind { case done, working, plain }
         let id = UUID()
-        let text: String
-        /// True when `/reload-plugins` is on the clipboard for the user to paste.
-        var copiedReload = true
+        var text: String
+        var kind = Kind.done
     }
 
     private struct UndoEntry {
@@ -22,30 +95,67 @@ final class AppStore: ObservableObject {
         let message: String
     }
 
-    @Published private(set) var scope: Scope = .allProjects
+    @Published private(set) var page: Page = .global
     @Published private(set) var inventory = Inventory()
-    /// Real projects, for the picker.
+    /// Real projects, for the sidebar.
     @Published private(set) var projects: [KnownProject] = []
     /// Every folder the tools have opened, so a running server still finds its group.
     @Published private(set) var allFolders: [String] = []
+    /// Folders Claude Code was used in over the last 30 days, projects or not.
+    @Published private(set) var recentFolders: [String] = []
+    /// How many things are on, per project.
+    @Published private(set) var counts: [String: Int] = [:]
+    @Published private(set) var globalCount = 0
+    @Published private(set) var menuBar = MenuBarInfo()
+    /// True for two seconds after a change, so the menu bar can point it out.
+    @Published private(set) var justChanged = false
     @Published private(set) var note: Note?
     @Published private(set) var discovery: Discovery = .running
     @Published private(set) var canUndo = false
+    @Published private(set) var addonInstalled = false
+    @Published private(set) var addonBusy = false
+    @Published var dialog: Dialog? {
+        didSet { if dialog != nil { popup = nil } }
+    }
+    @Published var popup: Popup?
+    /// The row the arrow keys are on.
+    @Published var cursor: String?
     @Published var lastError: String?
-    @Published var migrationDismissed = false
+    @Published var tool: Harness = .claude
+    @Published var query = "" {
+        didSet { if query != oldValue { cursor = nil } }
+    }
+    @Published var filter: ListFilter = .all
+    @Published var showDormant = false
+    /// Shows the folder picker. The panel sets this, so the picker opens on top of it.
+    var pickFolder: ((@escaping (URL) -> Void) -> Void)?
 
     let paths: Paths
     private let writer: ConfigWriter
     private let engine: Engine
     private var undoStack: [UndoEntry] = []
     private var lastDiscovery: Date?
-    private let readOnly: Bool
+    let readOnly: Bool
     private var catalogLoading = false
     private var catalogStale = false
+    private var countTask: Task<Void, Never>?
+    /// Row ids and skill keys that are on in every project.
+    private var globalOn: Set<String> = []
+    /// Fixed while a page is open, so a row never jumps away from the click that changed it.
+    private var order: [String: Int] = [:]
+    private var signIn: SignIn?
+    private lazy var reloader = SessionReloader(paths: paths, state: { [unowned self] in engine.state }) { [weak self] in
+        self?.show($0)
+    }
+    private var changeMessage = ""
+    private var sessionFolder: String?
+    private var menuBarStamp = ""
+    private var followTask: Task<Void, Never>?
 
     private static let projectCap = 200
     /// `claude mcp list` health-checks every server, so it isn't run on every open.
     private static let discoveryInterval: TimeInterval = 300
+    static let recentDays = 30
 
     init(readOnly: Bool = false, home: URL? = nil, initialScope: Scope? = nil) {
         self.readOnly = readOnly
@@ -54,11 +164,12 @@ final class AppStore: ObservableObject {
         engine = Engine(paths: paths, state: AppState.load(paths), writer: writer)
         if !readOnly { cleanUpOldVersions() }
         if let initialScope {
-            scope = initialScope
+            page = initialScope.projectPath.map(Page.project) ?? .global
         } else if let saved = engine.state.selectedProject, FileManager.default.fileExists(atPath: saved) {
-            scope = .project(saved)
+            page = .project(saved)
         }
         reload()
+        fixOrder()
         refreshConnectors()
     }
 
@@ -84,15 +195,20 @@ final class AppStore: ObservableObject {
     // MARK: Reading
 
     var state: AppState { engine.state }
+    var scope: Scope { page.scope }
 
     var selectedProject: KnownProject? {
         guard let path = scope.projectPath else { return nil }
-        return projects.first { $0.path == path } ?? KnownProject(path: path, lastUsed: nil)
+        return project(path)
     }
 
-    /// How many things this project sets for itself.
-    var setHereCount: Int {
-        inventory.services.filter(\.setHere).count + inventory.skills.filter(\.setHere).count
+    func project(_ path: String) -> KnownProject {
+        projects.first { $0.path == path } ?? KnownProject(path: path, lastUsed: nil)
+    }
+
+    var selectedClient: Client? {
+        guard case .client(let id) = page else { return nil }
+        return engine.state.clients.first { $0.id == id }
     }
 
     var managedHarnesses: [Harness] {
@@ -107,12 +223,25 @@ final class AppStore: ObservableObject {
     func reload() {
         do {
             let loader = InventoryLoader(paths: paths, state: engine.state)
-            inventory = try loader.load(scope: scope)
+            if let client = selectedClient {
+                // Its logins live wherever its projects are opened.
+                let folder = profilePaths(profile(client: client.id, project: nil))
+                inventory = try InventoryLoader(paths: folder, state: engine.state).load(scope: .allProjects, counts: false)
+            } else {
+                inventory = try loader.load(scope: scope, counts: false)
+            }
+            let global = page == .global ? inventory : try loader.load(scope: .allProjects, counts: false)
+            globalOn = Set((global.items[.claude] ?? []).filter(\.on).map(\.id))
+                .union(global.skills.filter { $0.state.loads }.map { "skill.\($0.key)" })
+            globalCount = global.onCount
+            if let path = scope.projectPath { counts[path] = inventory.onCount }
             lastError = nil
         } catch {
             lastError = "Could not read settings: \(error.localizedDescription)"
         }
+        addonInstalled = ReloadAddon.isInstalled(paths)
         loadProjects()
+        refreshMenuBar()
     }
 
     /// The list touches every folder in the tools' history, any of which can be slow or
@@ -120,6 +249,10 @@ final class AppStore: ObservableObject {
     private func loadProjects() {
         if readOnly {
             applyCatalog(ProjectCatalog.load(paths, state: engine.state))
+            let loader = InventoryLoader(paths: paths, state: engine.state)
+            for project in groups.flatMap(\.projects) where counts[project.path] == nil {
+                counts[project.path] = (try? loader.load(scope: .project(project.path), counts: false))?.onCount
+            }
             return
         }
         guard !catalogLoading else {
@@ -138,6 +271,7 @@ final class AppStore: ObservableObject {
     private func applyCatalog(_ found: [KnownProject]) {
         projects = Array(found.filter(\.isProject).prefix(Self.projectCap))
         allFolders = found.map(\.path)
+        recentFolders = found.filter(isRecent).map(\.path)
     }
 
     private func finishLoadingProjects(_ found: [KnownProject]) {
@@ -146,12 +280,165 @@ final class AppStore: ObservableObject {
         if catalogStale {
             catalogStale = false
             loadProjects()
+            return
+        }
+        loadCounts()
+    }
+
+    private func loadCounts() {
+        countTask?.cancel()
+        let loader = InventoryLoader(paths: paths, state: engine.state)
+        let wanted = groups.flatMap(\.projects).map(\.path)
+        countTask = Task.detached(priority: .utility) {
+            var result: [String: Int] = [:]
+            for path in wanted {
+                if Task.isCancelled { return }
+                result[path] = (try? loader.load(scope: .project(path), counts: false))?.onCount
+            }
+            let done = result
+            await MainActor.run { if !Task.isCancelled { self.counts.merge(done) { _, new in new } } }
         }
     }
+
+    // MARK: The sidebar
+
+    private func isRecent(_ project: KnownProject) -> Bool {
+        project.lastUsed.map { $0 > Date().addingTimeInterval(-Double(Self.recentDays) * 86_400) } ?? false
+    }
+
+    var recentProjects: [KnownProject] { projects.filter(isRecent) }
+
+    /// Each client with its projects, then recent projects without one.
+    var groups: [SidebarGroup] {
+        var listed = projects
+        for path in [scope.projectPath].compactMap({ $0 }) + Array(engine.state.projectClients.keys).sorted()
+        where !listed.contains(where: { $0.path == path }) && FileManager.default.fileExists(atPath: path) {
+            listed.append(KnownProject(path: path, lastUsed: nil))
+        }
+        let byClient = Dictionary(grouping: listed) { engine.state.client(of: $0.path)?.id }
+        var result = engine.state.clients.map { SidebarGroup(client: $0, projects: byClient[$0.id] ?? []) }
+        let rest = (byClient[nil] ?? []).filter { project in
+            project.path == scope.projectPath
+                || (!engine.state.hiddenProjects.contains(project.path)
+                    && (isRecent(project) || engine.state.extraProjects.contains(project.path)))
+        }
+        if !rest.isEmpty { result.append(SidebarGroup(client: nil, projects: rest)) }
+        // By name, so picking a project never moves it.
+        return result.map { group in
+            SidebarGroup(client: group.client, projects: group.projects.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
+        }
+    }
+
+    // MARK: The list
+
+    func isGlobal(_ id: String) -> Bool { scope != .allProjects && globalOn.contains(id) }
+
+    /// What's on comes first, as of when the page opened.
+    private func fixOrder() {
+        order = [:]
+        let items = (inventory.items[tool] ?? []).sorted { $0.on && !$1.on }.map(\.id)
+        let skills = inventory.skills.sorted { $0.state.rank < $1.state.rank }.map { "skill.\($0.key)" }
+        for (index, id) in (items + skills).enumerated() { order[id] = index }
+    }
+
+    private func matches(_ name: String, _ detail: String) -> Bool {
+        let words = query.lowercased().split(separator: " ")
+        let text = "\(name) \(detail)".lowercased()
+        return words.allSatisfy { text.contains($0) }
+    }
+
+    var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    func items(_ kind: ToolItem.Kind) -> [ToolItem] {
+        (inventory.items[tool] ?? []).filter { item in
+            guard item.kind == kind else { return false }
+            if isSearching { return matches(item.name, item.detail) }
+            if item.dormant && !item.on && !showDormant { return false }
+            return filter == .all || (filter == .on) == item.on
+        }
+        .sorted { (order[$0.id] ?? .max, $0.name.lowercased()) < (order[$1.id] ?? .max, $1.name.lowercased()) }
+    }
+
+    var skills: [SkillItem] {
+        inventory.skills.filter { skill in
+            if isSearching { return matches(skill.key, skill.detail) }
+            return filter == .all || (filter == .on) == (skill.state != .off)
+        }
+        .sorted { (order["skill.\($0.key)"] ?? .max, $0.key) < (order["skill.\($1.key)"] ?? .max, $1.key) }
+    }
+
+    var matchCount: Int { items(.plugin).count + items(.mcp).count + (tool == .claude ? skills.count : 0) }
+
+    /// How many of the rows that are on here are on in every project.
+    var globalOnHere: Int {
+        (inventory.items[.claude] ?? []).filter { $0.on && globalOn.contains($0.id) }.count
+            + inventory.skills.filter { $0.state.loads && globalOn.contains("skill.\($0.key)") }.count
+    }
+
+    var dormantCount: Int { (inventory.items[tool] ?? []).filter { $0.dormant && !$0.on }.count }
+
+    var totalRows: Int { (inventory.items[tool] ?? []).count + (tool == .claude ? inventory.skills.count : 0) }
+
+    /// The first login that stopped working and is needed here.
+    var expiredLogin: (item: ToolItem, label: String)? {
+        guard scope != .allProjects, tool == .claude else { return nil }
+        for item in inventory.items[.claude] ?? [] {
+            guard case .expired(let name)? = item.alert, item.controls.contains(where: { $0.liveNames.contains(name) }) else { continue }
+            let label = item.login?.options.first { $0.name == name }?.label ?? ""
+            return (item, label == "Main" || label == "Claude login" ? "" : label)
+        }
+        return nil
+    }
+
+    // MARK: Keyboard
+
+    /// Rows as they're laid out, three across, so the arrows follow what's on screen.
+    private var rows: [[String]] {
+        [items(.plugin).map(\.id), items(.mcp).map(\.id), tool == .claude ? skills.map { "skill.\($0.key)" } : []]
+            .flatMap { group in stride(from: 0, to: group.count, by: 3).map { Array(group[$0..<min($0 + 3, group.count)]) } }
+    }
+
+    enum Direction { case up, down, left, right }
+
+    /// False when there's nowhere to go: up from the first row leaves the list.
+    @discardableResult
+    func move(_ direction: Direction) -> Bool {
+        let rows = rows
+        guard let current = cursor, let row = rows.firstIndex(where: { $0.contains(current) }),
+              let column = rows[row].firstIndex(of: current) else {
+            cursor = direction == .down ? rows.first?.first : nil
+            return cursor != nil
+        }
+        switch direction {
+        case .left: if column > 0 { cursor = rows[row][column - 1] }
+        case .right: if column + 1 < rows[row].count { cursor = rows[row][column + 1] }
+        case .down: if row + 1 < rows.count { cursor = rows[row + 1][min(column, rows[row + 1].count - 1)] }
+        case .up:
+            guard row > 0 else {
+                cursor = nil
+                return false
+            }
+            cursor = rows[row - 1][min(column, rows[row - 1].count - 1)]
+        }
+        return true
+    }
+
+    /// Space on the row the arrows are on.
+    func toggleCursor() {
+        guard let cursor else { return }
+        if let item = item(cursor) {
+            if item.lock == nil { set(item, on: !item.on) }
+        } else if let skill = inventory.skills.first(where: { "skill.\($0.key)" == cursor }) {
+            setSkill(skill, to: skill.state == .off ? (skill.lock == .author ? .userInvocableOnly : .on) : .off)
+        }
+    }
+
+    // MARK: Opening
 
     /// Runs when the panel opens, so edits made elsewhere are never stale on screen.
     func panelOpened() {
         reload()
+        fixOrder()
         if let last = lastDiscovery, Date().timeIntervalSince(last) > Self.discoveryInterval {
             refreshConnectors()
         }
@@ -161,26 +448,45 @@ final class AppStore: ObservableObject {
         guard discovery != .running || lastDiscovery == nil else { return }
         discovery = .running
         lastDiscovery = Date()
-        let paths = paths
+        let all = paths.allProfilePaths
         Task.detached(priority: .utility) {
-            let found = discoverConnectors(paths)
-            await MainActor.run { self.finishDiscovery(found) }
+            var found: [(profile: String?, connectors: [ParsedMcpEntry]?, servers: [ParsedMcpEntry])] = []
+            await withTaskGroup(of: (String?, [ParsedMcpEntry]?, [ParsedMcpEntry]).self) { group in
+                for paths in all {
+                    group.addTask { (paths.profile?.id, discoverConnectors(paths), discoverServerStatus(paths)) }
+                }
+                for await result in group { found.append(result) }
+            }
+            let results = found
+            await MainActor.run {
+                for result in results where result.profile != nil {
+                    self.record(result.connectors ?? [], result.servers, profile: result.profile)
+                }
+                let standard = results.first { $0.profile == nil }
+                self.finishDiscovery(standard?.connectors, servers: standard?.servers ?? [])
+            }
         }
     }
 
-    private func finishDiscovery(_ found: [ParsedMcpEntry]?) {
+    private func record(_ connectors: [ParsedMcpEntry], _ servers: [ParsedMcpEntry], profile: String?) {
+        for entry in connectors { engine.state.connectors[entry.name] = entry.url }
+        let status = Dictionary((connectors + servers).map { ($0.name, $0.status) }, uniquingKeysWith: { $1 })
+        for (name, value) in status where value.lowercased().hasPrefix("connected") { engine.state.connectedOnce.insert(name) }
+        if let profile { engine.state.profileStatus[profile] = status } else { engine.state.connectorStatus = status }
+    }
+
+    private func finishDiscovery(_ found: [ParsedMcpEntry]?, servers: [ParsedMcpEntry]) {
         guard let found else {
             discovery = .failed
             return
         }
         discovery = .done
-        engine.state.connectorStatus = [:]
-        for entry in found {
-            engine.state.connectors[entry.name] = entry.url
-            engine.state.connectorStatus[entry.name] = entry.status
-        }
+        let known = Set((inventory.items[tool] ?? []).map(\.id))
+        record(found, servers, profile: nil)
         saveState()
         reload()
+        // Connectors showing up for the first time sort in with the rest.
+        if !Set((inventory.items[tool] ?? []).map(\.id)).isSubset(of: known) { fixOrder() }
     }
 
     private func saveState() {
@@ -192,30 +498,109 @@ final class AppStore: ObservableObject {
         }
     }
 
-    // MARK: Scope
+    // MARK: Moving around
 
-    func select(_ newScope: Scope) {
-        scope = newScope
-        engine.state.selectedProject = newScope.projectPath
-        if let path = newScope.projectPath,
-           !projects.contains(where: { $0.path == path }),
-           !engine.state.extraProjects.contains(path) {
-            engine.state.extraProjects.append(path)
+    func open(_ newPage: Page) {
+        page = newPage
+        query = ""
+        popup = nil
+        cursor = nil
+        note = nil
+        showDormant = false
+        if case .client = newPage { tool = .claude }
+        if let path = newPage.scope.projectPath {
+            engine.state.selectedProject = path
+            engine.state.hiddenProjects.removeAll { $0 == path }
+            if !projects.contains(where: { $0.path == path }), !engine.state.extraProjects.contains(path) {
+                engine.state.extraProjects.append(path)
+            }
+        } else if newPage == .global {
+            engine.state.selectedProject = nil
         }
         saveState()
         reload()
+        fixOrder()
     }
 
-    func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Choose"
-        panel.message = "Pick a project folder"
-        NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK, let url = panel.url {
-            select(.project(canonicalPath(url.path)))
+    func select(_ newScope: Scope) { open(newScope.projectPath.map(Page.project) ?? .global) }
+
+    func show(_ harness: Harness) {
+        tool = harness
+        popup = nil
+        cursor = nil
+        note = nil
+        if case .client = page { page = .global }
+        fixOrder()
+    }
+
+    /// `client` preselects one in the dialog that follows.
+    func chooseFolder(for client: String? = nil) {
+        pickFolder? { [weak self] url in
+            self?.addingFor = client
+            self?.dialog = .addProject(canonicalPath(url.path))
+        }
+    }
+
+    private(set) var addingFor: String?
+
+    /// Takes a project off the list. Its settings stay as they are.
+    func hideProject(_ path: String) {
+        engine.state.hiddenProjects.append(path)
+        engine.state.extraProjects.removeAll { $0 == path }
+        if scope.projectPath == path { open(.global) } else { saveState(); reload() }
+    }
+
+    // MARK: The menu bar
+
+    /// Checks every few seconds which project the latest Claude session is in.
+    func startFollowing() {
+        guard followTask == nil else { return }
+        let paths = paths
+        followTask = Task {
+            while !Task.isCancelled {
+                let sessions = await Task.detached(priority: .utility) { OpenSessions.load(paths) }.value
+                let home = canonicalPath(paths.home.path)
+                let latest = sessions.first { $0.interactive && !$0.isScratch && $0.folder != home }
+                self.sessionFolder = latest.map { ProjectCatalog.owner(of: $0.folder, among: self.allFolders) ?? $0.folder }
+                self.refreshMenuBar()
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+            }
+        }
+    }
+
+    /// Only recounts when the project or a settings file changed.
+    private func refreshMenuBar() {
+        let folder = sessionFolder ?? engine.state.selectedProject
+        let files = [paths.claudeSettings, paths.stateFile] + (folder.map { [paths.claudeLocal($0)] } ?? [])
+        let stamp = ([folder ?? ""] + files.map { url in
+            let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+            return "\(date?.timeIntervalSince1970 ?? 0)"
+        }).joined(separator: "|")
+        guard stamp != menuBarStamp else { return }
+        menuBarStamp = stamp
+        let loader = InventoryLoader(paths: paths, state: engine.state)
+        Task.detached(priority: .utility) {
+            guard let found = try? loader.load(scope: folder.map(Scope.project) ?? .allProjects, counts: false) else { return }
+            let info = MenuBarInfo(
+                name: folder.map { ($0 as NSString).lastPathComponent } ?? "Global",
+                count: found.onCount,
+                needsAttention: (found.items[.claude] ?? []).contains { item in
+                    if case .expired(let name)? = item.alert { return item.controls.contains { $0.liveNames.contains(name) } }
+                    return false
+                }
+            )
+            await MainActor.run { self.apply(info) }
+        }
+    }
+
+    private func apply(_ info: MenuBarInfo) {
+        let changed = info.name == menuBar.name && info.count != menuBar.count && undoStack.last != nil
+        menuBar = info
+        guard changed else { return }
+        justChanged = true
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            self.justChanged = false
         }
     }
 
@@ -223,8 +608,10 @@ final class AppStore: ObservableObject {
 
     /// One user action: everything `work` writes undoes together, and a failure part
     /// way through puts back whatever had already been written.
-    private func perform(_ message: String, copyReload: Bool = true, _ work: () throws -> Void) {
+    @discardableResult
+    private func perform(_ message: String, reaches sessions: Bool = true, _ work: () throws -> Void) -> Bool {
         let before = engine.state
+        if sessions && !readOnly { reloader.willChange() }
         do {
             try work()
             let change = writer.finishChange()
@@ -233,12 +620,8 @@ final class AppStore: ObservableObject {
                 canUndo = true
             }
             lastError = nil
-            if copyReload {
-                let board = NSPasteboard.general
-                board.clearContents()
-                board.setString("/reload-plugins", forType: .string)
-            }
-            note = Note(text: message, copiedReload: copyReload)
+            changeMessage = message
+            note = Note(text: "\(message).")
         } catch {
             let partial = writer.finishChange()
             try? writer.undo(partial)
@@ -246,21 +629,36 @@ final class AppStore: ObservableObject {
             saveState()
             reload()
             lastError = error.localizedDescription
-            return
+            return false
         }
         reload()
+        if sessions && !readOnly { reloader.didChange() }
+        return true
+    }
+
+    private func show(_ status: SessionReloader.Status) {
+        guard !status.isEmpty else { return }
+        var parts = ["\(changeMessage)."]
+        func sessions(_ count: Int) -> String { count == 1 ? "1 open session" : "\(count) open sessions" }
+        if status.reloaded > 0 { parts.append("\(sessions(status.reloaded)) reloaded.") }
+        if status.waiting > 0 { parts.append("\(sessions(status.waiting)) \(status.waiting == 1 ? "reloads" : "reload") when free.") }
+        if status.unreachable > 0 { parts.append("Restart \(sessions(status.unreachable)) to pick this up.") }
+        note = Note(text: parts.joined(separator: " "), kind: status.waiting > 0 ? .working : .done)
     }
 
     func undo() {
         guard let entry = undoStack.popLast() else { return }
         canUndo = !undoStack.isEmpty
+        if !readOnly { reloader.willChange() }
         do {
             try writer.undo(entry.change)
             _ = writer.finishChange()
             engine.state = entry.stateBefore
             saveState()
-            note = Note(text: "Undid: \(entry.message)", copiedReload: false)
+            changeMessage = "Undid: \(entry.message)"
+            note = Note(text: "\(changeMessage).")
             reload()
+            if !readOnly { reloader.didChange() }
         } catch {
             _ = writer.finishChange()
             lastError = error.localizedDescription
@@ -268,64 +666,70 @@ final class AppStore: ObservableObject {
     }
 
     private var whereText: String {
-        guard let project = selectedProject else { return "by default" }
+        guard let project = selectedProject else { return "in every project" }
         return "in \(project.name)"
     }
 
+    func set(_ item: ToolItem, on: Bool) {
+        perform("\(item.name) is \(on ? "on" : "off") \(whereText)", reaches: tool == .claude) {
+            try engine.setItem(item, on: on, scope: scope)
+        }
+    }
+
+    func reset(_ item: ToolItem) {
+        perform("\(item.name) follows Global again \(whereText)") { try engine.resetItem(item, scope: scope) }
+    }
+
     func setService(_ service: Service, on: Bool) {
-        perform("\(service.name) \(on ? "on" : "off") \(whereText)") {
+        perform("\(service.name) is \(on ? "on" : "off") \(whereText)") {
             try engine.setService(service, on: on, scope: scope)
         }
     }
 
     func set(_ control: Control, in service: Service, on: Bool) {
-        perform("\(service.name) \(on ? "on" : "off") in \(control.harness.label) \(whereText)") {
+        perform("\(service.name) is \(on ? "on" : "off") in \(control.harness.label) \(whereText)") {
             try engine.set(control, on: on, scope: scope)
         }
     }
 
-    func reset(_ service: Service) {
-        perform("\(service.name) back to the default") {
-            try engine.resetService(service, scope: scope)
-        }
-    }
-
     func setSkill(_ skill: SkillItem, to value: SkillOverride) {
-        perform("\(skill.key) \(value.label) \(whereText)") {
+        guard skill.state != value else { return }
+        let state = value == .off ? "off" : value == .on ? "on" : value.label.lowercased()
+        perform("\(skill.key) is \(state) \(whereText)") {
             try engine.setSkill(skill, to: value, scope: scope)
         }
     }
 
     func resetSkill(_ skill: SkillItem) {
         guard let project = scope.projectPath else { return }
-        perform("\(skill.key) back to the default") {
+        perform("\(skill.key) follows Global again \(whereText)") {
             try engine.resetSkill(skill, project: project)
         }
     }
 
     func turnOffAllSkills() {
-        perform("All skills off \(whereText)") {
+        perform("All skills are off \(whereText)") {
             try engine.setSkills(inventory.skills, to: .off, scope: scope)
         }
     }
 
     func removeDeadOverrides() {
         let keys = inventory.deadOverrideKeys
-        perform("Removed \(keys.count) old skill settings", copyReload: false) {
+        perform("Removed \(keys.count) old skill settings", reaches: false) {
             try engine.removeDeadOverrides(keys)
         }
     }
 
     func resetProject() {
         guard let project = selectedProject else { return }
-        perform("\(project.name) back to the defaults") {
+        perform("\(project.name) follows Global again") {
             try engine.resetProject(project.path, inventory: inventory)
         }
     }
 
     func trustCodex() {
         guard let project = selectedProject else { return }
-        perform("\(project.name) trusted in Codex", copyReload: false) {
+        perform("Codex trusts \(project.name)", reaches: false) {
             try engine.trustCodex(project: project.path)
         }
     }
@@ -338,7 +742,297 @@ final class AppStore: ObservableObject {
         reload()
     }
 
-    // MARK: The switch to default-off
+    var sharesSkills: Bool { engine.state.manages(tool, paths: paths) }
+
+    /// Links this project's Auto skills where the other tools look for them.
+    func shareSkills(with harness: Harness) {
+        guard let project = selectedProject else { return }
+        perform("\(harness.label) gets the skills set to Auto \(whereText)", reaches: false) {
+            engine.state.harnesses[harness.rawValue] = true
+            try engine.state.save(paths)
+            try engine.syncSkillLinks(project: project.path)
+        }
+    }
+
+    // MARK: Clients
+
+    func saveClient(_ id: String?, name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if let id, let index = engine.state.clients.firstIndex(where: { $0.id == id }) {
+            engine.state.clients[index].name = name
+            note = Note(text: "Renamed to \(name).")
+        } else {
+            let client = Client(name: name)
+            engine.state.clients.append(client)
+            page = .client(client.id)
+            note = Note(text: "Added \(name).")
+        }
+        dialog = nil
+        saveState()
+        reload()
+    }
+
+    /// Its projects stay, without its logins. The logins stay in Claude's config.
+    func deleteClient(_ id: String) {
+        guard let client = engine.state.clients.first(where: { $0.id == id }) else { return }
+        dialog = nil
+        page = .global
+        perform("Removed \(client.name). Its projects are still here") {
+            for project in engine.projects(of: id) { try engine.assign(project, to: nil) }
+            engine.state.projectClients = engine.state.projectClients.filter { $0.value != id }
+            engine.state.clients.removeAll { $0.id == id }
+            try engine.state.save(paths)
+        }
+    }
+
+    func assign(_ project: String, to client: Client?) {
+        let name = self.project(project).name
+        perform(client.map { "\(name) is now under \($0.name)" } ?? "\(name) has no client now") {
+            try engine.assign(project, to: client?.id)
+        }
+    }
+
+    func isUsual(_ id: String, client: Client) -> Bool { client.usual.contains(id) }
+
+    func setUsual(_ ids: Set<String>, client id: String) {
+        guard let index = engine.state.clients.firstIndex(where: { $0.id == id }) else { return }
+        engine.state.clients[index].usual = ids.sorted()
+        saveState()
+        objectWillChange.send()
+    }
+
+    func addProject(_ path: String, client: String?, start: StartWith) {
+        let name = (path as NSString).lastPathComponent
+        dialog = nil
+        page = .project(path)
+        if !engine.state.extraProjects.contains(path) { engine.state.extraProjects.append(path) }
+        engine.state.hiddenProjects.removeAll { $0 == path }
+        engine.state.selectedProject = path
+        perform("Added \(name)") {
+            try engine.assign(path, to: client)
+            switch start {
+            case .nothing: break
+            case .usual: try engine.turnOn(Set(engine.state.client(of: path)?.usual ?? []), project: path)
+            case .copy(let other):
+                let source = try InventoryLoader(paths: paths, state: engine.state).load(scope: .project(other), counts: false)
+                try engine.turnOn(source.onIDs, project: path)
+            }
+        }
+        fixOrder()
+    }
+
+    // MARK: Logins
+
+    func pickLogin(_ option: LoginChoice.Option?, for item: ToolItem) {
+        guard let key = item.login?.key, let project = selectedProject else { return }
+        let label = option?.label ?? engine.state.client(of: project.path)?.name ?? "default"
+        perform("\(item.name) uses the \(label) login \(whereText)") {
+            try engine.pickLogin(option?.name, key: key, project: project.path)
+        }
+    }
+
+    func setClientLogin(_ option: LoginChoice.Option?, for item: ToolItem, client: Client) {
+        guard let key = item.login?.key else { return }
+        let text = option.map { "\(client.name) projects use the \($0.label) login for \(item.name)" } ?? "\(client.name) has no \(item.name) login now"
+        perform(text) { try engine.setClientLogin(option?.name, key: key, client: client.id) }
+    }
+
+    func renameLogin(_ name: String, item: ToolItem, to label: String) {
+        let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return }
+        engine.state.loginLabels[name] = LoginLabel(label: label, service: item.name)
+        saveState()
+        reload()
+    }
+
+    private func profilePaths(_ id: String) -> Paths {
+        paths.using(paths.otherProfiles.first { $0.id == id })
+    }
+
+    /// Where a login for this client or project belongs.
+    func profile(client: String?, project: String?) -> String {
+        if let project { return paths.forProject(project).profile?.id ?? "" }
+        let used = client.map { engine.projects(of: $0).map { paths.forProject($0).profile?.id ?? "" } } ?? []
+        let sizes = Dictionary(grouping: used) { $0 }.mapValues(\.count)
+        return sizes.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key ?? ""
+    }
+
+    /// How many projects use a login, by their own pick or their client's.
+    func usage(of name: String, key: String) -> Int {
+        let state = engine.state
+        let paths = Set(state.projectLogins.keys).union(state.projectClients.keys)
+        return paths.filter { state.login(key, project: $0)?.name == name && FileManager.default.fileExists(atPath: $0) }.count
+    }
+
+    /// Services a client can have its own login for. Google's connectors only come with
+    /// the Claude login, so they're left out.
+    var loginServices: [ToolItem] {
+        (inventory.items[.claude] ?? []).filter { item in
+            guard item.controls.count == 1, let login = item.login else { return false }
+            if login.options.contains(where: { $0.kind == .account }) { return true }
+            return !(item.controls[0].definition?.host?.hasSuffix("googleapis.com") ?? true)
+        }
+    }
+
+    /// The ones in use for a client: a login picked, or one that could be.
+    func shownLogins(_ client: Client) -> [ToolItem] {
+        loginServices.filter { item in
+            guard let login = item.login else { return false }
+            return client.logins[login.key] != nil || login.options.contains { $0.kind == .account }
+        }
+    }
+
+    func item(_ id: String) -> ToolItem? { inventory.items[tool]?.first { $0.id == id } }
+
+    func askForLogin(_ item: ToolItem, client: Client? = nil, project: String? = nil) {
+        let client = client ?? project.flatMap { engine.state.client(of: $0) }
+        dialog = .addLogin(LoginRequest(
+            item: item, label: client?.name ?? "", client: client?.id, project: client == nil ? project : nil,
+            profile: profile(client: client?.id, project: project)
+        ))
+    }
+
+    /// Signs in an entry that's already there, or that exists for another Claude login.
+    func signInAgain(_ item: ToolItem, entry: String, client: String? = nil) {
+        let label = engine.state.loginLabels[entry]?.label ?? (entry.hasPrefix("claude.ai ") ? "Claude login" : "Main")
+        startSignIn(LoginRequest(
+            item: item, label: label, client: nil, project: nil, entry: entry,
+            profile: profile(client: client, project: scope.projectPath)
+        ))
+    }
+
+    func startSignIn(_ request: LoginRequest) {
+        guard !readOnly, let ref = request.ref, let url = ref.urls.sorted().first else { return }
+        let target = profilePaths(request.profile)
+        let servers = { (paths: Paths) in
+            Set(((try? readJSONObject(paths.claudeJson))?["mcpServers"] as? [String: Any] ?? [:]).keys)
+        }
+        let everywhere = paths.allProfilePaths.reduce(into: Set<String>()) { $0.formUnion(servers($1)) }
+        var request = request
+        let name = request.entry ?? engine.state.entryName(service: request.service, label: request.label, taken: everywhere)
+        // A connector signs in through the Claude account and has no entry of its own.
+        let isNew = !name.hasPrefix("claude.ai ") && !servers(target).contains(name)
+        do {
+            if isNew { try engine.addLoginEntry(name, ref: ref, in: target) }
+            _ = writer.finishChange()
+        } catch {
+            _ = writer.finishChange()
+            lastError = error.localizedDescription
+            dialog = nil
+            return
+        }
+        let adds = request.entry == nil
+        request.entry = name
+        dialog = .waiting(request)
+        let running = SignIn()
+        signIn = running
+        signInURL = nil
+        cleanUpSignIn = { [weak self] in
+            guard let self, isNew else { return }
+            try? engine.removeLoginEntry(name, in: target)
+            _ = writer.finishChange()
+        }
+        let waiting = request
+        running.start(target, name: name, url: url, open: { [weak self] link in
+            self?.signInURL = link
+            NSWorkspace.shared.open(link)
+        }, finished: { [weak self] problem in
+            self?.finishSignIn(waiting, name: name, adds: adds, problem: problem)
+        })
+    }
+
+    private var signInURL: URL?
+    private var cleanUpSignIn: (() -> Void)?
+
+    func openBrowserAgain() {
+        if let signInURL { NSWorkspace.shared.open(signInURL) }
+    }
+
+    func cancelSignIn() {
+        signIn?.cancel()
+        signIn = nil
+        cleanUpSignIn?()
+        cleanUpSignIn = nil
+        dialog = nil
+        reload()
+    }
+
+    private func finishSignIn(_ request: LoginRequest, name: String, adds: Bool, problem: String?) {
+        signIn = nil
+        if let problem {
+            cleanUpSignIn?()
+            cleanUpSignIn = nil
+            var retry = request
+            if adds { retry.entry = nil }
+            dialog = .loginFailed(retry, problem)
+            return
+        }
+        cleanUpSignIn = nil
+        dialog = nil
+        engine.state.connectedOnce.insert(name)
+        if request.profile.isEmpty {
+            engine.state.connectorStatus[name] = "Connected"
+        } else {
+            engine.state.profileStatus[request.profile, default: [:]][name] = "Connected"
+        }
+        if adds { engine.state.loginLabels[name] = LoginLabel(label: request.label, service: request.service) }
+        saveState()
+        guard adds, let key = request.ref?.key else {
+            note = Note(text: "Signed in to \(request.service) again.")
+            reload()
+            return
+        }
+        perform("Signed in to \(request.service) as \(request.label)") {
+            if let client = request.client {
+                try engine.setClientLogin(name, key: key, client: client)
+            } else if let project = request.project {
+                try engine.pickLogin(name, key: key, project: project)
+            }
+        }
+    }
+
+    // MARK: Open sessions
+
+    func installAddon() {
+        guard !addonBusy, !readOnly else { return }
+        addonBusy = true
+        let paths = paths
+        Task.detached {
+            let problem = ReloadAddon.install(paths)
+            await MainActor.run {
+                self.addonBusy = false
+                self.addonInstalled = ReloadAddon.isInstalled(paths)
+                if let problem {
+                    self.lastError = "Could not set up reloading: \(problem)"
+                } else {
+                    self.note = Note(text: "Set up. New sessions reload by themselves; restart the ones open now.")
+                }
+            }
+        }
+    }
+
+    func removeAddon() {
+        guard !addonBusy, !readOnly else { return }
+        addonBusy = true
+        let paths = paths
+        Task.detached {
+            ReloadAddon.remove(paths)
+            await MainActor.run {
+                self.addonBusy = false
+                self.addonInstalled = ReloadAddon.isInstalled(paths)
+                self.note = Note(text: "Open sessions no longer reload by themselves.")
+            }
+        }
+    }
+
+    func dismissHint(_ name: String) {
+        engine.state.dismissedHints.insert(name)
+        saveState()
+        objectWillChange.send()
+    }
+
+    // MARK: Everything off globally
 
     /// Switching needs the full list of connectors. Without it, one that's on today
     /// would miss the allowlist and quietly go off.
@@ -347,36 +1041,53 @@ final class AppStore: ObservableObject {
     func migrate() {
         guard canMigrate else { return }
         var summary: Migration.Summary?
-        perform("Switched to per-project control", copyReload: false) {
+        perform("Switched to per-project control", reaches: false) {
             summary = try Migration.apply(paths: paths, state: &engine.state, writer: writer)
         }
         if let summary {
             let count = summary.allowed.count
-            note = Note(
-                text: "Switched. \(count) \(count == 1 ? "server stays" : "servers stay") on, the rest are off. Settings backed up.",
-                copiedReload: false
-            )
+            note = Note(text: "Switched. \(count) \(count == 1 ? "server stays" : "servers stay") on, the rest are off. Settings backed up.")
         }
     }
 
     func restoreBeforeMigration() {
-        perform("Restored settings from before the switch", copyReload: false) {
+        perform("Restored settings from before the switch", reaches: false) {
             try Migration.restore(paths: paths, state: &engine.state, writer: writer)
         }
+    }
+
+    func turnOffGlobally(keeping keep: Set<String>) {
+        guard canMigrate else { return }
+        dialog = nil
+        let recent = recentFolders
+        var summary = GlobalOff.Summary()
+        let worked = perform("Turned off globally") {
+            summary = try GlobalOff.apply(engine, keep: keep, projects: recent)
+        }
+        guard worked else { return }
+        changeMessage = "Turned \(summary.turnedOff) things off globally. \(summary.projects) recent folders keep what they had"
+        note = Note(text: "\(changeMessage).")
+        fixOrder()
+    }
+
+    func restoreGlobal() {
+        dialog = nil
+        perform("Put everything back as it was before") { try GlobalOff.restore(engine) }
+        fixOrder()
     }
 
     // MARK: Presets
 
     func savePreset(named name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        dialog = nil
         guard !trimmed.isEmpty else { return }
         let preset = engine.snapshotPreset(name: trimmed, inventory: inventory)
         engine.state.presets.removeAll { $0.name == trimmed }
         engine.state.presets.append(preset)
         engine.state.presets.sort { $0.name.lowercased() < $1.name.lowercased() }
         saveState()
-        note = Note(text: "Saved preset \(trimmed)", copiedReload: false)
-        objectWillChange.send()
+        note = Note(text: "Saved preset \(trimmed).")
     }
 
     func deletePreset(_ preset: Preset) {
@@ -386,7 +1097,7 @@ final class AppStore: ObservableObject {
     }
 
     func apply(_ preset: Preset) {
-        perform("Preset \(preset.name) applied \(whereText)") {
+        perform("Applied preset \(preset.name) \(whereText)") {
             try engine.apply(preset, scope: scope, inventory: inventory)
         }
     }

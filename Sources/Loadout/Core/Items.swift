@@ -195,3 +195,29 @@ extension ToolItem {
         return item
     }
 }
+
+extension SkillOverride {
+    /// True when its description is in front of the agent from the start.
+    var loads: Bool { self == .on || self == .nameOnly }
+    /// Auto first, then Manual, then off.
+    var rank: Int {
+        switch self {
+        case .on: return 0
+        case .nameOnly: return 1
+        case .userInvocableOnly: return 2
+        case .off: return 3
+        }
+    }
+}
+
+extension Inventory {
+    /// The number by a project's name: Claude plugins, MCPs and skills that load.
+    var onCount: Int {
+        (items[.claude] ?? []).filter(\.on).count + skills.filter { $0.state.loads }.count
+    }
+
+    /// Everything that's on, as row ids.
+    var onIDs: Set<String> {
+        Set((items[.claude] ?? []).filter(\.on).map(\.id)).union(skills.filter { $0.state == .on }.map { "skill.\($0.key)" })
+    }
+}

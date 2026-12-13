@@ -187,6 +187,33 @@ final class ProfileTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: dir.path)
     }
 
+    func testPluginsSyncedFromClaudeAreListedForTheirLogin() throws {
+        let f = try Fixture()
+        func sync(_ login: String, _ plugin: String) throws {
+            let folder = f.paths.syncedPlugins.appendingPathComponent("org-\(login)_user-\(login)/\(plugin)")
+            try f.writeJSON(folder.appendingPathComponent(".claude-plugin/plugin.json"), ["name": plugin])
+        }
+        func account(_ login: String) -> [String: Any] {
+            ["oauthAccount": ["organizationUuid": "org-\(login)", "accountUuid": "user-\(login)"]]
+        }
+        try f.writeJSON(f.paths.claudeSettings, [:])
+        try f.writeJSON(f.paths.claudeJson, account("main"))
+        try addProfile(f, ".claude-work", json: account("work"))
+        try sync("main", "table-design")
+        try sync("work", "motion-design")
+        try sync("stranger", "not-mine")
+
+        let scope = Scope.project(f.project)
+        let here = try f.inventory(scope).items[.claude] ?? []
+        XCTAssertEqual(here.map(\.id), ["claude.plugin.table-design@synced"])
+        XCTAssertTrue(here[0].on, "Claude Code loads these unless they're switched off")
+        XCTAssertEqual(try f.inventory(.allProjects).items[.claude]?.count, 2, "The global switch covers every login")
+
+        try f.engine.setItem(here[0], on: false, scope: .allProjects)
+        XCTAssertEqual(try f.settings(f.paths.claudeSettings)["enabledPlugins"] as? [String: Bool], ["table-design@synced": false])
+        XCTAssertFalse(try XCTUnwrap(f.inventory(scope).items[.claude]?.first).on)
+    }
+
     func testProjectReadsTheLoginItWasLastOpenedWith() throws {
         let f = try Fixture()
         try f.writeJSON(f.paths.claudeJson, ["mcpServers": ["alpha": ["url": "https://alpha.example/mcp"]]])
@@ -296,7 +323,7 @@ final class GlobalOffTests: XCTestCase {
         let scope = Scope.project(f.project)
         let before = LoadedSet(try f.inventory(scope))
         XCTAssertEqual(before.servers, ["figma", "figma-dbiz"])
-        let summary = try GlobalOff.apply(f.engine, keep: ["keep-me"], projects: [f.project])
+        let summary = try GlobalOff.apply(f.engine, keep: ["skill.keep-me"], projects: [f.project])
         XCTAssertEqual(summary, GlobalOff.Summary(turnedOff: 3, projects: 1))
         XCTAssertEqual(LoadedSet(try f.inventory(scope)), before, "Nothing changes in a project that's in use")
 

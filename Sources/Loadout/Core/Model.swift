@@ -48,6 +48,7 @@ struct Paths {
     var claudeSettings: URL { at(".claude/settings.json") }
     var claudeJson: URL { profile?.json ?? at(".claude.json") }
     var installedPlugins: URL { at(".claude/plugins/installed_plugins.json") }
+    var syncedPlugins: URL { at(".claude/plugins/synced") }
     var userSkills: URL { at(".claude/skills") }
     var claudeSessions: URL { profile?.configDir.appendingPathComponent("projects") ?? at(".claude/projects") }
     var openSessions: URL { profile?.configDir.appendingPathComponent("sessions") ?? at(".claude/sessions") }
