@@ -168,6 +168,36 @@ final class SignInTests: XCTestCase {
     }
 }
 
+final class ClaudeCommandTests: XCTestCase {
+    func testFixtureHomeNeverRunsAgainstTheRealOne() throws {
+        let f = try Fixture()
+        XCTAssertEqual(ClaudeCommand.prefix(f.paths), "CLAUDE_CONFIG_DIR=\(shellQuote(f.paths.home.path + "/.claude")) claude")
+        let real = Paths(home: FileManager.default.homeDirectoryForCurrentUser)
+        XCTAssertEqual(ClaudeCommand.prefix(real), "env -u CLAUDE_CONFIG_DIR claude")
+    }
+}
+
+final class LinkedFileTests: XCTestCase {
+    func testWritesThroughARelativeLinkAndKeepsIt() throws {
+        let f = try Fixture()
+        let real = f.paths.home.appendingPathComponent("dotfiles/settings.json")
+        try f.writeJSON(real, ["allowedMcpServers": []])
+        let link = f.paths.claudeSettings
+        try? FileManager.default.removeItem(at: link)
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "../dotfiles/settings.json")
+
+        let writer = ConfigWriter()
+        try writer.editJSON(link) { $0["seen"] = true }
+        XCTAssertEqual(try f.settings(real)["seen"] as? Bool, true)
+        try writer.editJSONTargeted(link, { $0["twice"] = true }, inverse: { $0["twice"] = nil })
+        XCTAssertEqual(try f.settings(real)["twice"] as? Bool, true)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), "../dotfiles/settings.json")
+        let left = try FileManager.default.contentsOfDirectory(atPath: real.deletingLastPathComponent().path)
+        XCTAssertEqual(left, ["settings.json"])
+    }
+}
+
 final class RevertTests: XCTestCase {
     func testUndoLeavesWhatCameAfterAlone() {
         var before = AppState()

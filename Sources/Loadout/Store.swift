@@ -1010,7 +1010,7 @@ final class AppStore: ObservableObject {
                 if let problem {
                     self.lastError = "Could not set up reloading: \(problem)"
                 } else {
-                    self.note = Note(text: "Set up. New sessions reload by themselves; restart the ones open now.")
+                    self.note = Note(text: "Set up. Open sessions now pick up changes by themselves.")
                 }
             }
         }

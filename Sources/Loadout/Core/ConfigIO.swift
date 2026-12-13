@@ -153,11 +153,16 @@ final class ConfigWriter {
         if items.filter({ $0 != ".DS_Store" }).isEmpty { try? fm.removeItem(at: dir) }
     }
 
-    private func atomicWrite(_ data: Data, to url: URL) throws {
+    private func atomicWrite(_ data: Data, to link: URL) throws {
         let fm = FileManager.default
+        // Dotfile setups link these files, often with a relative path, which
+        // `replaceItemAt` gets wrong. Writing the real file also keeps the link.
+        let url = link.resolvingSymlinksInPath()
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let permissions = (try? fm.attributesOfItem(atPath: url.path))?[.posixPermissions]
         let tmp = url.appendingPathExtension("loadout-tmp")
+        // These files can hold tokens, so a failed write leaves no copy behind.
+        defer { try? fm.removeItem(at: tmp) }
         try data.write(to: tmp, options: .atomic)
         if let permissions {
             try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: tmp.path)

@@ -59,8 +59,13 @@ extension AppState {
 enum ClaudeCommand {
     /// `claude`, pointed at the right login folder.
     static func prefix(_ paths: Paths) -> String {
-        guard let profile = paths.profile else { return "env -u CLAUDE_CONFIG_DIR claude" }
-        return "CLAUDE_CONFIG_DIR=\(shellQuote(profile.configDir.path)) claude"
+        if let profile = paths.profile { return "CLAUDE_CONFIG_DIR=\(shellQuote(profile.configDir.path)) claude" }
+        // A test home has to stay a test home. Without this the command would read and
+        // change the real `~/.claude` while everything else looks at the fixture.
+        guard paths.home.standardizedFileURL == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL else {
+            return "CLAUDE_CONFIG_DIR=\(shellQuote(paths.home.appendingPathComponent(".claude").path)) claude"
+        }
+        return "env -u CLAUDE_CONFIG_DIR claude"
     }
 
     /// Settings for one command that let it reach servers the user has switched off.
