@@ -206,7 +206,7 @@ struct ToolsPage: View {
     }
 }
 
-/// The title line. For Claude it also switches between tools, settings and CLAUDE.md.
+/// The title line, with what the page can do on the right.
 struct PageHead<Trailing: View>: View {
     @ObservedObject var store: AppStore
     let title: String
@@ -216,10 +216,6 @@ struct PageHead<Trailing: View>: View {
     var body: some View {
         HStack(spacing: 12) {
             Text(verbatim: title).font(.pageTitle).lineLimit(1).layoutPriority(1)
-            if store.tool == .claude && !store.isSearching {
-                Segments(options: Tab.allCases.map { ($0, $0.rawValue) }, selection: store.visibleTab) { store.open($0) }
-                    .fixedSize()
-            }
             Text(verbatim: summary).font(.body13).foregroundStyle(Theme.textSecondary).lineLimit(1).help(summary)
             Spacer(minLength: 12)
             trailing.fixedSize()
@@ -260,8 +256,8 @@ struct RowFrame<Trailing: View>: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Icon(icon).foregroundStyle(on ? Theme.text : Theme.textSecondary)
+        HStack(spacing: 9) {
+            IconTile(icon: icon, on: on)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: title)
                     .font(on ? .body13Medium : .body13)
@@ -274,14 +270,16 @@ struct RowFrame<Trailing: View>: View {
             Spacer(minLength: 0)
             trailing
         }
-        .padding(.horizontal, 8)
-        .frame(height: detail == nil ? 32 : 46)
+        // The tile sits 5 in from every side, so the row's corner is the tile's plus 5.
+        .padding(.leading, 5)
+        .padding(.trailing, 8)
+        .frame(height: detail == nil ? 36 : 48)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(on ? Theme.rowOn : hovering ? Theme.raised : .clear)
         )
         .overlay {
-            if focused { RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(Theme.focus, lineWidth: 2) }
+            if focused { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.focus, lineWidth: 2) }
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }

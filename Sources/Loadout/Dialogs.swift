@@ -14,10 +14,10 @@ struct DialogView: View {
                 .padding(22)
                 .frame(width: width)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.raised)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.floating)
                         .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
                 )
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.borderStrong, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.borderStrong, lineWidth: 1))
                 .accessibilityAddTraits(.isModal)
         }
     }

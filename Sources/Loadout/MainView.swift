@@ -20,36 +20,33 @@ struct MainView: View {
     @ObservedObject var ports: PortsStore
     @FocusState private var searching: Bool
 
-    static let sidebarWidth: CGFloat = 208
+    static let sidebarWidth: CGFloat = 232
+
+    private static let shape = RoundedRectangle(cornerRadius: Theme.windowRadius, style: .continuous)
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Hairline()
-            HStack(spacing: 0) {
-                Sidebar(store: store, ports: ports)
-                    .frame(width: Self.sidebarWidth)
-                    .background(Theme.sunken)
-                Group {
-                    if store.selectedClient != nil && !store.isSearching {
-                        ClientPage(store: store)
-                    } else {
-                        switch store.visibleTab {
-                        case .tools: ToolsPage(store: store)
-                        case .settings: SettingsPage(store: store)
-                        case .instructions: InstructionsPage(store: store)
-                        }
-                    }
+        HStack(spacing: 0) {
+            Sidebar(store: store, ports: ports)
+                .frame(width: Self.sidebarWidth)
+                .overlay(alignment: .trailing) { Rectangle().fill(Theme.border).frame(width: 1) }
+                .background { Theme.glassTint.clipShape(Self.leading) }
+                .background { Glass() }
+            VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    header
+                    tabs
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.chrome)
+                page.frame(maxWidth: .infinity, maxHeight: .infinity)
+                Hairline()
+                Footer(store: store)
             }
-            Hairline()
-            Footer(store: store)
+            .background(Theme.panel)
+            .clipShape(Self.trailing)
         }
         // Three columns don't fit in less. The window takes its smallest size from this, and
         // only a pinned one can be resized: the other fits itself to the screen.
-        .frame(minWidth: store.pinned ? 1040 : nil, minHeight: store.pinned ? 520 : nil)
-        .background(Theme.panel)
+        .frame(minWidth: store.pinned ? 1064 : nil, minHeight: store.pinned ? 520 : nil)
         .disabled(store.dialog != nil)
         .accessibilityHidden(store.dialog != nil)
         .overlayPreferenceValue(PopupAnchor.self) { anchors in
@@ -67,24 +64,54 @@ struct MainView: View {
         .overlay {
             if let dialog = store.dialog {
                 DialogView(store: store, dialog: dialog)
+                    .clipShape(Self.shape)
                     .transition(.opacity)
             }
         }
+        .overlay(Self.shape.strokeBorder(Theme.borderStrong, lineWidth: 1).allowsHitTesting(false))
         .animation(Motion.reveal, value: store.dialog)
         .foregroundStyle(Theme.text)
         .onReceive(NotificationCenter.default.publisher(for: .focusSearch)) { _ in searching = true }
         .onReceive(NotificationCenter.default.publisher(for: .leaveSearch)) { _ in searching = false }
     }
 
+    // Each side rounds its own corners: one clip around both would flatten the glass.
+    private static let leading = UnevenRoundedRectangle(
+        topLeadingRadius: Theme.windowRadius, bottomLeadingRadius: Theme.windowRadius, style: .continuous
+    )
+    private static let trailing = UnevenRoundedRectangle(
+        bottomTrailingRadius: Theme.windowRadius, topTrailingRadius: Theme.windowRadius, style: .continuous
+    )
+
+    @ViewBuilder private var page: some View {
+        if store.selectedClient != nil && !store.isSearching {
+            ClientPage(store: store)
+        } else {
+            switch store.visibleTab {
+            case .tools: ToolsPage(store: store)
+            case .settings: SettingsPage(store: store)
+            case .instructions: InstructionsPage(store: store)
+            }
+        }
+    }
+
+    /// Always one row, so the page doesn't jump when a search starts. Only Claude has more
+    /// than one tab; everywhere else the single one says what you're looking at.
+    @ViewBuilder private var tabs: some View {
+        if store.isSearching {
+            PageTabs(options: [(0, "Search", "lucide-search")], selection: 0) { _ in }
+        } else if store.selectedClient != nil {
+            PageTabs(options: [(0, "Client", "lucide-briefcase")], selection: 0) { _ in }
+        } else if store.tool == .claude {
+            PageTabs(options: Tab.allCases.map { ($0, $0.rawValue, $0.icon) }, selection: store.visibleTab) { store.open($0) }
+        } else {
+            PageTabs(options: [(Tab.tools, Tab.tools.rawValue, Tab.tools.icon)], selection: .tools) { _ in }
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
-            Group {
-                BrandMark()
-                Text("Loadout").font(.sectionTitle)
-            }
-            .allowsHitTesting(false)
             SearchField(store: store, focused: $searching)
-                .padding(.leading, 2)
             if store.availableHarnesses.count > 1 {
                 Segments(
                     options: store.availableHarnesses.map { ($0, $0.shortLabel) },
@@ -103,6 +130,16 @@ struct MainView: View {
         .padding(.horizontal, 16)
         .frame(height: 54)
         .background { if store.pinned { WindowDragArea() } }
+    }
+}
+
+private extension Tab {
+    var icon: String {
+        switch self {
+        case .tools: return "lucide-blocks"
+        case .settings: return "lucide-sliders-horizontal"
+        case .instructions: return "lucide-file-text"
+        }
     }
 }
 
@@ -149,10 +186,10 @@ struct PopupView: View {
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.raised)
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.floating)
                 .shadow(color: .black.opacity(0.3), radius: 16, y: 6)
         )
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.borderStrong, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.borderStrong, lineWidth: 1))
     }
 
     private func portName(_ entry: PortEntry) -> String {
@@ -174,6 +211,8 @@ private struct SearchField: View {
                 .font(.body13)
                 .foregroundStyle(Theme.text)
                 .focused(focused)
+                // Names of tools aren't words, and the suggestions cover the list.
+                .autocorrectionDisabled()
                 .accessibilityLabel("Search plugins, MCPs and skills")
                 // The system's own placeholder is too faint to read here.
                 .overlay(alignment: .leading) {
@@ -197,11 +236,7 @@ private struct SearchField: View {
         .padding(.leading, 10)
         .padding(.trailing, store.isSearching ? 5 : 10)
         .frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.sunken))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(focused.wrappedValue ? Theme.focus : Theme.borderStrong, lineWidth: focused.wrappedValue ? 2 : 1)
-        )
+        .well(focused: focused.wrappedValue)
         .contentShape(Rectangle())
         .onTapGesture { focused.wrappedValue = true }
     }
@@ -365,48 +400,71 @@ private struct Footer: View {
 private struct Sidebar: View {
     @ObservedObject var store: AppStore
     @ObservedObject var ports: PortsStore
+    /// Group ids, one per line. Only how the list looks, so it stays out of state.json.
+    @AppStorage("collapsedGroups") private var collapsed = ""
+
+    private var closed: Set<String> { Set(collapsed.split(separator: "\n").map(String.init)) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 1) {
-                    SidebarRow(
-                        title: "Global", icon: "lucide-globe", count: store.globalCount, strong: true,
-                        selected: store.page == .global
-                    ) { store.open(.global) }
-                    ForEach(store.groups) { group in
-                        if let client = group.client {
-                            SidebarRow(
-                                title: client.name, icon: "lucide-briefcase", strong: true,
-                                selected: store.page == .client(client.id)
-                            ) { store.open(.client(client.id)) }
-                            .contextMenu {
-                                Button("Rename or remove…") { store.dialog = .client(client.id) }
-                                Button("Add a project…") { store.chooseFolder(for: client.id) }
-                            }
-                        } else {
-                            Text(store.state.clients.isEmpty ? "Projects" : "No client")
-                                .font(.smallMedium)
-                                .foregroundStyle(Theme.textTertiary)
-                                .padding(.horizontal, 10)
-                                .padding(.top, 10)
-                                .padding(.bottom, 2)
-                        }
-                        ForEach(group.projects) { project in projectRow(project) }
-                    }
-                    SidebarRow(title: "Add client", icon: "lucide-plus") { store.dialog = .client(nil) }
-                        .padding(.top, 4)
-                    SidebarRow(title: "Add project", icon: "lucide-plus") { store.chooseFolder() }
-                }
-                .padding(10)
+            HStack(spacing: 10) {
+                BrandMark()
+                Text("Loadout").font(.sectionTitle)
+                Spacer(minLength: 0)
             }
+            .allowsHitTesting(false)
+            .padding(.horizontal, 14)
+            .frame(height: 54)
+            .background { if store.pinned { WindowDragArea() } }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    SidebarRow(title: "Global", icon: "lucide-globe", count: store.globalCount, strong: true, selected: store.page == .global) {
+                        store.open(.global)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                    ForEach(store.groups) { group in section(group) }
+                    Hairline()
+                    VStack(spacing: 1) {
+                        SidebarRow(title: "Add client", icon: "lucide-plus") { store.dialog = .client(nil) }
+                        SidebarRow(title: "Add project", icon: "lucide-plus") { store.chooseFolder() }
+                    }
+                    .padding(8)
+                }
+            }
+            Hairline()
             SidebarPorts(store: ports, known: store.allFolders, popup: $store.popup)
+        }
+    }
+
+    @ViewBuilder private func section(_ group: SidebarGroup) -> some View {
+        let id = group.client?.id ?? "none"
+        let open = !closed.contains(id)
+        // A closed group still shows the project you're in.
+        let shown = open ? group.projects : group.projects.filter { store.page == .project($0.path) }
+        SidebarBand(
+            title: group.client?.name ?? (store.state.clients.isEmpty ? "Projects" : "No client"),
+            count: group.projects.count, open: open, selected: group.client.map { store.page == .client($0.id) } ?? false,
+            toggle: { collapsed = (open ? closed.union([id]) : closed.subtracting([id])).sorted().joined(separator: "\n") },
+            show: group.client.map { client in { store.open(.client(client.id)) } },
+            add: { store.chooseFolder(for: group.client?.id) }
+        )
+        .contextMenu {
+            if let client = group.client {
+                Button("Rename or remove…") { store.dialog = .client(client.id) }
+                Button("Add a project…") { store.chooseFolder(for: client.id) }
+            }
+        }
+        if !shown.isEmpty {
+            VStack(spacing: 1) { ForEach(shown) { projectRow($0) } }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
         }
     }
 
     private func projectRow(_ project: KnownProject) -> some View {
         SidebarRow(
-            title: project.name, count: store.counts[project.path],
+            title: project.name, icon: "lucide-folder", count: store.counts[project.path],
             selected: store.page == .project(project.path)
         ) { store.open(.project(project.path)) }
         .help(project.displayPath)
@@ -430,9 +488,65 @@ private struct Sidebar: View {
     }
 }
 
+/// A client's heading: a darker band across the glass. The arrow opens and closes it, the
+/// name goes to the client's page.
+private struct SidebarBand: View {
+    let title: String
+    let count: Int
+    let open: Bool
+    let selected: Bool
+    let toggle: () -> Void
+    let show: (() -> Void)?
+    let add: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: toggle) {
+                Icon("lucide-chevron-down", size: 14)
+                    .rotationEffect(.degrees(open ? 0 : -90))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 30, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(open ? "Hide" : "Show") \(title) projects")
+            Button(action: show ?? toggle) {
+                HStack(spacing: 6) {
+                    Text(verbatim: title).font(.body13Medium).lineLimit(1)
+                    Spacer(minLength: 4)
+                    if !open {
+                        Text(verbatim: "\(count)").font(.small).monospacedDigit().foregroundStyle(Theme.textSecondary)
+                            .accessibilityLabel("\(count) \(count == 1 ? "project" : "projects")")
+                    }
+                }
+                .frame(height: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            Button(action: add) {
+                Icon("lucide-plus", size: 14)
+                    .foregroundStyle(hovering ? Theme.text : Theme.textSecondary)
+                    .frame(width: 34, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Add a project\(show == nil ? "" : " to \(title)")")
+            .accessibilityLabel("Add a project\(show == nil ? "" : " to \(title)")")
+        }
+        .padding(.leading, 4)
+        .background(Theme.glassBand)
+        .background(selected ? Theme.glassSelected : hovering ? Theme.glassHover : .clear)
+        .overlay(alignment: .top) { Hairline() }
+        .overlay(alignment: .bottom) { if open { Hairline() } }
+        .onHover { hovering = $0 }
+    }
+}
+
 struct SidebarRow: View {
     let title: String
-    var icon: String?
+    let icon: String
     var count: Int?
     var strong = false
     var selected = false
@@ -441,22 +555,22 @@ struct SidebarRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                if let icon { Icon(icon, size: 14) } else { Color.clear.frame(width: 14, height: 1) }
-                Text(verbatim: title).font(strong ? .body13Medium : .body13).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 9) {
+                Icon(icon, size: 14).foregroundStyle(selected || strong ? Theme.text : Theme.textSecondary)
+                Text(verbatim: title).font(strong || selected ? .body13Medium : .body13).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 if let count {
                     Text(verbatim: "\(count)").font(.small).monospacedDigit()
-                        .foregroundStyle(selected ? Theme.accentText : Theme.textTertiary)
+                        .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
                         .accessibilityLabel("\(count) on")
                 }
             }
-            .foregroundStyle(selected ? Theme.accentText : strong || icon != nil ? Theme.text : Theme.textSecondary)
+            .foregroundStyle(selected || strong ? Theme.text : Theme.textSecondary)
             .padding(.horizontal, 10)
-            .frame(height: 28)
+            .frame(height: 29)
             .background(
                 RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                    .fill(selected ? Theme.chip : hovering ? Theme.hover : .clear)
+                    .fill(selected ? Theme.glassSelected : hovering ? Theme.glassHover : .clear)
             )
             .contentShape(Rectangle())
         }

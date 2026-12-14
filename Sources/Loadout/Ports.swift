@@ -780,7 +780,7 @@ private struct PortRow: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 27)
-            .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(hovering || selected ? Theme.hover : .clear))
+            .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(selected ? Theme.glassSelected : hovering ? Theme.glassHover : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

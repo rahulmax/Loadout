@@ -90,7 +90,9 @@ enum SnapshotRenderer {
         for (appearanceName, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
             for (name, prepare) in shots {
                 let store = AppStore(readOnly: true, initialScope: scope)
-                let host = NSHostingView(rootView: MainView(store: store, ports: ports).frame(width: 1320, height: 1024))
+                // Blur never reaches a snapshot, so something stands in for the desktop.
+                let desktop = LinearGradient(colors: [.blue, .orange, .brown], startPoint: .top, endPoint: .bottom).opacity(0.5)
+                let host = NSHostingView(rootView: MainView(store: store, ports: ports).frame(width: 1320, height: 1024).background(desktop))
                 let window = NSWindow(
                     contentRect: NSRect(x: -6000, y: -4000, width: 1320, height: 1024),
                     styleMask: [.borderless], backing: .buffered, defer: false

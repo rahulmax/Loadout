@@ -82,8 +82,7 @@ struct CodeBox: View {
         CodeEditor(text: $text, label: label, focusOnOpen: focusOnOpen)
             .frame(maxWidth: .infinity, maxHeight: tallest == nil ? .infinity : nil)
             .frame(height: height)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.sunken))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.borderStrong, lineWidth: 1))
+            .well()
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }

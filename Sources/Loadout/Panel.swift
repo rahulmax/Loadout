@@ -42,11 +42,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .utilityWindow
         panel.delegate = self
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        panel.contentView = NSHostingView(rootView: MainView(store: store, ports: ports)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(Theme.borderStrong, lineWidth: 1))
-            .ignoresSafeArea())
+        panel.contentView = NSHostingView(rootView: MainView(store: store, ports: ports).ignoresSafeArea())
 
         item.button?.target = self
         item.button?.action = #selector(toggle)
