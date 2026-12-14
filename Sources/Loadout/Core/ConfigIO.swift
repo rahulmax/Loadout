@@ -5,12 +5,14 @@ enum LoadoutError: LocalizedError {
     case readOnly(String)
     case notJSONObject(String)
     case changedElsewhere(String)
+    case editedElsewhere(String)
 
     var errorDescription: String? {
         switch self {
         case .readOnly(let file): return "Read-only run: not writing \(file)"
         case .notJSONObject(let file): return "\(file) isn't a JSON object. Fix it by hand, then try again."
         case .changedElsewhere(let file): return "\(file) changed since then, so undo stopped to keep that change."
+        case .editedElsewhere(let file): return "\(file) was changed somewhere else while you were editing, so it wasn’t saved. Copy your text, cancel, and try again."
         }
     }
 }
