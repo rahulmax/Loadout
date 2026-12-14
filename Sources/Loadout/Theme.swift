@@ -153,7 +153,6 @@ enum Motion {
     static let reveal = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.2)
 }
 
-
 // MARK: - Icons
 
 /// Lucide for actions and groups, Simple Icons for brands. Both ship in Resources/Icons.

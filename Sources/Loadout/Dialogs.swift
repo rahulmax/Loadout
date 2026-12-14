@@ -159,6 +159,13 @@ private struct AddLoginDialog: View {
         _client = State(initialValue: request.client)
     }
 
+    /// A client's login reaches further than the project the user is looking at.
+    private var reach: String? {
+        guard let client, let name = store.state.clients.first(where: { $0.id == client })?.name else { return nil }
+        let count = store.groups.first { $0.client?.id == client }?.projects.count ?? 0
+        return "Used by every project under \(name) (\(count) now), unless one has a login of its own."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(verbatim: "Add a \(request.service) login").font(.pageTitle)
@@ -170,6 +177,9 @@ private struct AddLoginDialog: View {
                             let names = Dictionary(store.state.clients.map { ($0.id, $0.name) }, uniquingKeysWith: { $1 })
                             if label.isEmpty || label == old.flatMap({ names[$0] }) { label = new.flatMap { names[$0] } ?? "" }
                         }
+                    if let reach {
+                        Text(verbatim: reach).font(.small).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             VStack(alignment: .leading, spacing: 6) {

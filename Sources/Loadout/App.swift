@@ -107,7 +107,10 @@ enum SnapshotRenderer {
 
         // Give the async loaders (connectors, ports, health) time to land.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-            for job in jobs { job.prepare() }
+            // Fades don't finish in a window nobody sees.
+            var still = Transaction()
+            still.disablesAnimations = true
+            for job in jobs { withTransaction(still) { job.prepare() } }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 for job in jobs {
                     job.view.layoutSubtreeIfNeeded()
