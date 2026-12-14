@@ -274,15 +274,19 @@ final class AppStore: ObservableObject {
         refreshMenuBar()
     }
 
+    /// A snapshot run opens a store per picture, and nothing changes between them.
+    private static var snapshotCounts: [String: Int] = [:]
+
     /// The list touches every folder in the tools' history, any of which can be slow or
     /// protected, so it never runs on the main thread. Snapshots stay synchronous.
     private func loadProjects() {
         if readOnly {
             applyCatalog(ProjectCatalog.load(paths, state: engine.state))
             let loader = InventoryLoader(paths: paths, state: engine.state)
-            for project in groups.flatMap(\.projects) where counts[project.path] == nil {
-                counts[project.path] = (try? loader.load(scope: .project(project.path), counts: false))?.onCount
+            for project in groups.flatMap(\.projects) where counts[project.path] == nil && Self.snapshotCounts[project.path] == nil {
+                Self.snapshotCounts[project.path] = (try? loader.load(scope: .project(project.path), counts: false))?.onCount
             }
+            counts.merge(Self.snapshotCounts) { own, _ in own }
             return
         }
         guard !catalogLoading else {

@@ -3,27 +3,30 @@ import AppKit
 
 // MARK: - Color
 
-/// Every text color here has at least 4.5:1 against every surface it's used on, in both
-/// appearances. Tests hold it to that.
+/// Surfaces are layers of see-through tint over frosted glass. Every text color here has at
+/// least 4.5:1 against every surface it's used on, in both appearances and with a white or a
+/// black window behind. Tests hold it to that.
 enum Theme {
-    /// Behind the search field and the tabs. The page sits one step up from it.
-    static let chrome = pair(0x0F1112, 0xE6E9EB)
-    static let panel = pair(0x1A1D1F, 0xF8F9F9)
-    static let raised = pair(0x24282B, 0xFFFFFF)
+    /// The page's tint over the glass. Thicker than the sidebar's: this is where the reading happens.
+    static let panel = layer(0x1F2329, 0.88, 0xF6F8FA, 0.82)
+    /// Laid over the panel, behind the search field and the tabs.
+    static let chrome = layer(0x000000, 0.24, 0x0B1A2A, 0.06)
+    static let raised = layer(0xFFFFFF, 0.07, 0xFFFFFF, 0.75)
     /// Popups and dialogs, which float over everything else.
-    static let floating = pair(0x2A2F32, 0xFFFFFF)
-    static let sunken = pair(0x0E1011, 0xECEEF0)
-    static let hover = pair(0x33383C, 0xDFE3E6)
+    static let floating = layer(0x272C33, 0.88, 0xFFFFFF, 0.88)
+    static let sunken = layer(0x000000, 0.30, 0x0B1A2A, 0.06)
+    static let hover = layer(0xFFFFFF, 0.12, 0x0B1A2A, 0.09)
 
     static let text = pair(0xF5F6F8, 0x111214)
     static let textSecondary = pair(0xC5CACD, 0x3E4347)
-    static let textTertiary = pair(0xB0B6B9, 0x4F5559)
+    static let textTertiary = pair(0xBAC0C4, 0x4A5054)
 
     static let accent = pair(0x2D6DF0, 0x0F62FE)
+    static let accentHover = pair(0x265FD6, 0x0B54DC)
     static let accentText = pair(0xB3CEFF, 0x0039B0)
-    static let accentLine = pair(0x5B92FF, 0x0F62FE)
-    static let rowOn = pair(0x1C2740, 0xE3ECFF)
-    static let chip = pair(0x2B3D63, 0xCBDCFF)
+    /// What's on or picked is brighter glass, not a color. The accent is for the switch itself.
+    static let rowOn = layer(0xFFFFFF, 0.06, 0x0B1A2A, 0.055)
+    static let chip = layer(0xFFFFFF, 0.13, 0xFFFFFF, 0.90)
     static let focus = pair(0x8CB4FF, 0x0F62FE)
 
     static let ok = pair(0x5FD684, 0x0B5A28)
@@ -31,26 +34,40 @@ enum Theme {
     static let warnChip = pair(0x3D3517, 0xFBEBB5)
     static let danger = pair(0xFFA3A3, 0xA11220)
     static let okDot = pair(0x5FD684, 0x16813A)
-    static let warnDot = pair(0xF6CF45, 0xC75300)
-    static let switchOff = pair(0x8B9296, 0x70767B)
+    static let warnDot = pair(0xF6CF45, 0xBC4E00)
+    static let switchOff = pair(0x8B9296, 0x696F74)
 
     static let border = overlay(0.09, 0.11)
     static let borderStrong = overlay(0.22, 0.26)
-    /// The light a raised surface catches along its top edge.
-    static let highlight = overlay(0.10, 0)
+    /// The light glass catches: strong at the top left, gone along the sides, a faint echo at the bottom right.
+    static let rim = LinearGradient(
+        stops: [
+            .init(color: overlay(0.34, 0.12), location: 0), .init(color: overlay(0.09, 0.10), location: 0.35),
+            .init(color: overlay(0.07, 0.11), location: 0.7), .init(color: overlay(0.20, 0.19), location: 1),
+        ],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+    )
+    /// One color, as a gradient: in snapshots a plain stroke around a pill grows square tabs at its ends.
+    static func even(_ color: Color) -> LinearGradient { LinearGradient(colors: [color, color], startPoint: .top, endPoint: .bottom) }
+    static let sheen = LinearGradient(colors: [overlay(0.05, 0), .clear], startPoint: .top, endPoint: .bottom)
 
     // On the frosted sidebar. The tint is as thin as it can be with text still
     // readable over a white window and a black one; tests hold it to that.
     static let glassTint = Color(nsColor: dynamic { NSColor(srgbRed: $0 ? 0.06 : 0.97, green: $0 ? 0.07 : 0.975, blue: $0 ? 0.075 : 0.98, alpha: $0 ? 0.55 : 0.5) })
     static let glassBand = Color(nsColor: dynamic { NSColor(white: 0, alpha: $0 ? 0.26 : 0.05) })
     /// The soft edge under a raised surface. In light it stays faint: a darker one smudges above the top edge.
-    static let lift = Color(nsColor: dynamic { NSColor(white: 0, alpha: $0 ? 0.32 : 0.10) })
+    static let lift = Color(nsColor: dynamic { NSColor(white: 0, alpha: $0 ? 0.30 : 0.11) })
     static let glassHover = overlay(0.07, 0.06)
     static let glassSelected = overlay(0.14, 0.11)
 
     /// White in dark, black in light.
     private static func overlay(_ dark: CGFloat, _ light: CGFloat) -> Color {
         Color(nsColor: dynamic { NSColor(white: $0 ? 1 : 0, alpha: $0 ? dark : light) })
+    }
+
+    /// A see-through tint.
+    private static func layer(_ dark: Int, _ darkAlpha: CGFloat, _ light: Int, _ lightAlpha: CGFloat) -> Color {
+        Color(nsColor: dynamic { rgb($0 ? dark : light).withAlphaComponent($0 ? darkAlpha : lightAlpha) })
     }
 
     static func pair(_ dark: Int, _ light: Int) -> Color {
@@ -68,8 +85,8 @@ enum Theme {
         )
     }
 
-    static let radius: CGFloat = 6
-    static let windowRadius: CGFloat = 14
+    static let radius: CGFloat = 8
+    static let windowRadius: CGFloat = 18
 }
 
 // MARK: - Surfaces
@@ -85,52 +102,96 @@ struct FocusRing: ViewModifier {
     }
 }
 
-/// Frosted glass that shows what's behind the window. Only the left corners are round,
-/// because that's the edge the sidebar sits on.
+/// Frosted glass. Under the window it blurs the desktop; under a popup or a dialog, the panel.
 struct Glass: NSViewRepresentable {
+    var radius = Theme.windowRadius
+    var blending = NSVisualEffectView.BlendingMode.behindWindow
+
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .hudWindow
-        view.blendingMode = .behindWindow
+        view.blendingMode = blending
         // The panel never makes Loadout the active app, and glass goes flat when inactive.
         view.state = .active
-        view.maskImage = Self.mask
+        view.maskImage = Self.mask(radius)
         return view
     }
 
     func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 
     /// SwiftUI's own clipping doesn't reach the blur, so it takes its shape from an image.
-    private static let mask: NSImage = {
-        let radius = Theme.windowRadius
-        let image = NSImage(size: NSSize(width: radius + 2, height: radius * 2 + 1), flipped: false) { rect in
+    private static func mask(_ radius: CGFloat) -> NSImage {
+        let side = radius * 2 + 1
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
             NSColor.black.setFill()
-            NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: rect.width + radius, height: rect.height), xRadius: radius, yRadius: radius).fill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
             return true
         }
-        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: 1)
+        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
         image.resizingMode = .stretch
         return image
-    }()
+    }
+}
+
+/// A shadow with its shape cut out, so it doesn't darken the see-through glass that casts it.
+private struct CastShadow: View {
+    let radius: CGFloat
+    let color: Color
+    let blur: CGFloat
+    let drop: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        ZStack {
+            shape.fill(.black).shadow(color: color, radius: blur, y: drop)
+            shape.fill(.black).blendMode(.destinationOut)
+        }
+        // Room for the blur: the group is cut off at its own edge.
+        .padding(blur * 2 + drop)
+        .compositingGroup()
+        .padding(-(blur * 2 + drop))
+        .allowsHitTesting(false)
+    }
 }
 
 extension View {
-    /// A key or a tile: lit along the top, with a soft edge under it.
-    func raisedSurface(_ fill: Color = Theme.raised, radius: CGFloat = Theme.radius, line: Color = Theme.border) -> some View {
+    /// A piece of glass: a button, a tile or a card. The rim catches the light, unless a color says more.
+    func raisedSurface(_ fill: Color = Theme.raised, radius: CGFloat = Theme.radius, line: Color? = nil, lifted: Bool = true) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return background {
-            shape.fill(fill)
-                .overlay(shape.fill(LinearGradient(colors: [Theme.highlight.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)))
-                .shadow(color: Theme.lift, radius: 1, y: 1)
+            ZStack {
+                if lifted { CastShadow(radius: radius, color: Theme.lift, blur: 4, drop: 2) }
+                shape.fill(fill)
+                shape.fill(Theme.sheen)
+            }
         }
-        .overlay(shape.strokeBorder(line, lineWidth: 1))
+        .overlay {
+            Group {
+                if let line { shape.strokeBorder(Theme.even(line), lineWidth: 1) } else { shape.strokeBorder(Theme.rim, lineWidth: 1) }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    /// A popup or a dialog: thick glass that blurs the panel under it.
+    func floatingSurface(radius: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background {
+            ZStack {
+                CastShadow(radius: radius, color: .black.opacity(0.32), blur: 22, drop: 12)
+                Glass(radius: radius, blending: .withinWindow)
+                shape.fill(Theme.floating)
+                shape.fill(Theme.sheen)
+            }
+        }
+        .overlay(shape.strokeBorder(Theme.rim, lineWidth: 1).allowsHitTesting(false))
     }
 
     /// Something to type or choose in: darker than what it's cut into.
-    func well(radius: CGFloat = 7, focused: Bool = false, line: Color = Theme.borderStrong) -> some View {
+    func well(radius: CGFloat = 10, focused: Bool = false, line: Color = Theme.border) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        return background(shape.fill(Theme.sunken.shadow(.inner(color: .black.opacity(0.22), radius: 2, y: 1))))
-            .overlay(shape.strokeBorder(focused ? Theme.focus : line, lineWidth: focused ? 2 : 1))
+        return background(shape.fill(Theme.sunken.shadow(.inner(color: .black.opacity(0.20), radius: 3, y: 1))))
+            .overlay(shape.strokeBorder(Theme.even(focused ? Theme.focus : line), lineWidth: focused ? 2 : 1))
     }
 
     /// The ring that shows where the keyboard is. Draw it inside a button's label.
@@ -159,10 +220,10 @@ enum Motion {
 struct Icon: View {
     let name: String
     var size: CGFloat = 16
-    /// Rendered stroke in points, whatever the size: 1.5 beside regular text, 2 beside medium and semibold.
-    var stroke: CGFloat = 1.5
+    /// Rendered stroke in points, whatever the size: 1.25 beside regular text, 1.5 beside medium and semibold.
+    var stroke: CGFloat = 1.25
 
-    init(_ name: String, size: CGFloat = 16, stroke: CGFloat = 1.5) {
+    init(_ name: String, size: CGFloat = 16, stroke: CGFloat = 1.25) {
         self.name = name
         self.size = size
         self.stroke = stroke
@@ -276,20 +337,26 @@ struct PushButtonStyle: ButtonStyle {
             }
         }
 
+        private var fill: Color {
+            guard isEnabled else { return Theme.raised }
+            if kind == .primary { return hovering ? Theme.accentHover : Theme.accent }
+            return hovering ? Theme.hover : Theme.raised
+        }
+
         var body: some View {
             configuration.label
                 .font(.body13Medium)
                 .lineLimit(1)
                 .foregroundStyle(text)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 14)
                 .frame(height: 30)
                 .raisedSurface(
-                    kind == .primary && isEnabled ? Theme.accent : hovering && isEnabled ? Theme.hover : Theme.raised,
-                    radius: 7,
-                    line: kind == .danger ? Theme.danger : kind == .primary && isEnabled ? Theme.highlight : Theme.borderStrong
+                    fill,
+                    radius: 15,
+                    line: kind == .danger ? Theme.danger : nil
                 )
-                .brightness(kind == .primary && hovering && isEnabled ? -0.06 : configuration.isPressed ? -0.04 : 0)
-                .focusRing(radius: 7)
+                .opacity(configuration.isPressed ? 0.85 : 1)
+                .focusRing(radius: 15)
                 .contentShape(Rectangle())
                 .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
                 .onHover { hovering = $0 }
@@ -373,7 +440,7 @@ struct PageTabs<Value: Hashable>: View {
                 let selected = option.value == selection
                 Button { pick(option.value) } label: {
                     HStack(spacing: 7) {
-                        Icon(option.icon, size: 15, stroke: 2)
+                        Icon(option.icon, size: 15, stroke: 1.5)
                         Text(verbatim: option.label).font(.body13Medium).lineLimit(1)
                     }
                     .foregroundStyle(selected ? Theme.text : hovered == option.value ? Theme.text : Theme.textSecondary)
@@ -382,7 +449,8 @@ struct PageTabs<Value: Hashable>: View {
                     .frame(height: 36)
                     .background {
                         if selected {
-                            TabShape().fill(Theme.panel)
+                            // Cuts through the darker strip, so the tab and the page are one sheet of glass.
+                            TabShape().fill(.black).blendMode(.destinationOut)
                             TabShape(closed: false).stroke(Theme.border, lineWidth: 1)
                         } else if hovered == option.value {
                             RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.raised).padding(.vertical, 4)
@@ -400,6 +468,8 @@ struct PageTabs<Value: Hashable>: View {
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .background(alignment: .bottom) { Hairline() }
+        .background(Theme.chrome)
+        .compositingGroup()
     }
 }
 
@@ -411,10 +481,9 @@ struct LoadoutSwitchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             // Off is an outline. Most things are off, and forty gray pills shout over the few that aren't.
-            // Two fills, not a stroke: a stroked capsule grows square tabs in snapshots.
             Capsule()
-                .fill(configuration.isOn ? Theme.accent : Theme.switchOff)
-                .overlay { if !configuration.isOn { Capsule().inset(by: 1).fill(Theme.sunken) } }
+                .fill(configuration.isOn ? Theme.accent : Theme.sunken)
+                .overlay { if !configuration.isOn { Capsule().strokeBorder(Theme.even(Theme.switchOff), lineWidth: 1) } }
                 .frame(width: 30, height: 18)
                 .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                     Circle().fill(configuration.isOn ? .white : Theme.switchOff)
@@ -461,8 +530,8 @@ struct Segments<Value: Hashable>: View {
                         .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
                         .padding(.horizontal, 10)
                         .frame(height: height)
-                        .background { if selected { Color.clear.raisedSurface(Theme.hover, radius: 5) } }
-                        .focusRing(radius: 5)
+                        .background { if selected { Color.clear.raisedSurface(Theme.chip, radius: height / 2) } }
+                        .focusRing(radius: height / 2)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -470,7 +539,7 @@ struct Segments<Value: Hashable>: View {
             }
         }
         .padding(2)
-        .well(radius: 7)
+        .well(radius: height / 2 + 2)
     }
 }
 
@@ -483,7 +552,7 @@ struct Tag: View {
     private var colors: (Color, Color) {
         switch kind {
         case .plain: return (Theme.textSecondary, Theme.hover)
-        case .login: return (Theme.accentText, Theme.chip)
+        case .login: return (Theme.accentText, Theme.hover)
         case .warn: return (Theme.warn, Theme.warnChip)
         }
     }
@@ -497,7 +566,7 @@ struct Tag: View {
         .foregroundStyle(colors.0)
         .padding(.horizontal, 7)
         .frame(height: 20)
-        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(colors.1))
+        .background(Capsule().fill(colors.1))
         .fixedSize()
     }
 }
@@ -520,7 +589,7 @@ struct KeyCap: View {
             .foregroundStyle(Theme.text)
             .padding(.horizontal, 6)
             .frame(height: 20)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Theme.hover))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.hover))
     }
 }
 
@@ -544,16 +613,16 @@ struct BrandMark: View {
     }
 }
 
-/// The square an item's icon sits in. It lights up when the item is on.
+/// The square an item's icon sits in.
 struct IconTile: View {
     let icon: String
     var on = false
 
     var body: some View {
         Icon(icon, size: 15)
-            .foregroundStyle(on ? Theme.accentText : Theme.textSecondary)
+            .foregroundStyle(on ? Theme.text : Theme.textSecondary)
             .frame(width: 26, height: 26)
-            .raisedSurface(on ? Theme.chip : Theme.raised, radius: 5, line: on ? Theme.accentLine : Theme.border)
+            .raisedSurface(on ? Theme.chip : Theme.raised, lifted: false)
     }
 }
 
@@ -562,8 +631,8 @@ struct Card<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         VStack(spacing: 0) { content }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .raisedSurface(radius: 10)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .raisedSurface(radius: 14)
     }
 }
 
@@ -581,7 +650,7 @@ struct Banner<Actions: View>: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Icon(icon, stroke: 2).foregroundStyle(warn ? Theme.warn : Theme.accentText)
+            Icon(icon, stroke: 1.5).foregroundStyle(warn ? Theme.warn : Theme.accentText)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: title).font(.body13Medium).foregroundStyle(Theme.text)
                 if let message { Text(verbatim: message).font(.small).foregroundStyle(Theme.textSecondary) }
@@ -593,7 +662,6 @@ struct Banner<Actions: View>: View {
         .padding(.leading, 14)
         .padding(.trailing, 10)
         .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(warn ? Theme.warnChip : Theme.rowOn))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder((warn ? Theme.warn : Theme.accentLine).opacity(0.3), lineWidth: 1))
+        .raisedSurface(warn ? Theme.warnChip : Theme.raised, radius: 14, line: warn ? Theme.warn.opacity(0.3) : nil, lifted: false)
     }
 }

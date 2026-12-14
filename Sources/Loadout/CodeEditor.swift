@@ -83,7 +83,7 @@ struct CodeBox: View {
             .frame(maxWidth: .infinity, maxHeight: tallest == nil ? .infinity : nil)
             .frame(height: height)
             .well()
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 

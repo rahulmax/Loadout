@@ -240,7 +240,7 @@ struct SectionHead<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: tiles ? 9 : 8) {
-            Icon(icon, stroke: 2).foregroundStyle(Theme.textSecondary).frame(width: tiles ? 26 : 16)
+            Icon(icon, stroke: 1.5).foregroundStyle(Theme.textSecondary).frame(width: tiles ? 26 : 16)
             Text(verbatim: title).font(.sectionTitle)
             Text(verbatim: detail).font(.body13).foregroundStyle(Theme.textSecondary).lineLimit(1)
             Spacer(minLength: 12)
@@ -284,11 +284,11 @@ struct RowFrame<Trailing: View>: View {
         .padding(.trailing, 8)
         .frame(height: detail == nil ? 36 : 48)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(on ? Theme.rowOn : hovering ? Theme.raised : .clear)
         )
         .overlay {
-            if focused { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.focus, lineWidth: 2) }
+            if focused { RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Theme.focus, lineWidth: 2) }
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
@@ -419,10 +419,10 @@ struct SkillSegments: View {
                     Text(state.label)
                         .strikethrough(blocked)
                         .font(selected ? .smallMedium : .small)
-                        .foregroundStyle(text(state, selected: selected, blocked: blocked))
+                        .foregroundStyle(selected ? Theme.text : blocked ? Theme.textTertiary : Theme.textSecondary)
                         .padding(.horizontal, 5)
                         .frame(height: 22)
-                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(fill(state, selected: selected)))
+                        .background { if selected { Color.clear.raisedSurface(Theme.chip, radius: 11, lifted: false) } }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -433,27 +433,8 @@ struct SkillSegments: View {
             }
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.sunken))
-        .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .well(radius: 13)
         .fixedSize()
-    }
-
-    private func fill(_ state: SkillOverride, selected: Bool) -> Color {
-        guard selected else { return .clear }
-        switch state {
-        case .on, .nameOnly: return Theme.accent
-        case .userInvocableOnly: return Theme.chip
-        case .off: return Theme.hover
-        }
-    }
-
-    private func text(_ state: SkillOverride, selected: Bool, blocked: Bool) -> Color {
-        guard selected else { return blocked ? Theme.textTertiary : Theme.textSecondary }
-        switch state {
-        case .on, .nameOnly: return .white
-        case .userInvocableOnly: return Theme.accentText
-        case .off: return Theme.text
-        }
     }
 }
 
@@ -568,7 +549,7 @@ private struct LoginOptionRow<Trailing: View>: View {
         .frame(height: 46)
         .background(
             RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                .fill(selected ? Theme.chip : hovering ? Theme.hover : .clear)
+                .fill(selected ? Theme.rowOn : hovering ? Theme.hover : .clear)
         )
         .onHover { hovering = $0 }
     }

@@ -16,10 +16,6 @@ final class ThemeTests: XCTestCase {
         return result
     }
 
-    private func contrast(_ a: Color, _ b: Color, dark: Bool) throws -> Double {
-        contrast(try channels(a, dark: dark), try channels(b, dark: dark))
-    }
-
     private func contrast(_ a: [Double], _ b: [Double]) -> Double {
         func luminance(_ color: [Double]) -> Double {
             let c = color.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
@@ -29,24 +25,40 @@ final class ThemeTests: XCTestCase {
         return (max(x, y) + 0.05) / (min(x, y) + 0.05)
     }
 
-    private func check(_ text: [(String, Color)], on surfaces: [(String, Color)], atLeast minimum: Double) throws {
-        for dark in [true, false] {
-            for (textName, color) in text {
-                for (surfaceName, surface) in surfaces {
-                    let ratio = try contrast(color, surface, dark: dark)
+    /// What macOS draws for the window's material over a white and a black window, measured
+    /// from the screen on macOS 26. Text has to be readable over both.
+    private let glass: [(dark: Bool, color: [Double])] = [
+        (true, [135, 135, 135]), (true, [62, 50, 38]), (false, [217, 217, 217]), (false, [155, 142, 131]),
+    ]
+
+    /// Surfaces are see-through, so each is a pile of layers, from the glass up.
+    private func check(_ text: [(String, Color)], on surfaces: [(String, [Color])], atLeast minimum: Double) throws {
+        for (dark, below) in glass {
+            for (surfaceName, layers) in surfaces {
+                let surface = try layers.reduce(below.map { $0 / 255 }) { try layer($1, over: $0, dark: dark) }
+                for (textName, color) in text {
+                    let ratio = contrast(try channels(color, dark: dark), surface)
                     XCTAssertGreaterThanOrEqual(
                         ratio, minimum,
-                        "\(textName) on \(surfaceName) is \(String(format: "%.2f", ratio)) in \(dark ? "dark" : "light")"
+                        "\(textName) on \(surfaceName) over \(below) is \(String(format: "%.2f", ratio)) in \(dark ? "dark" : "light")"
                     )
                 }
             }
         }
     }
 
-    private let surfaces: [(String, Color)] = [
-        ("chrome", Theme.chrome), ("panel", Theme.panel), ("raised", Theme.raised),
-        ("floating", Theme.floating), ("sunken", Theme.sunken),
-        ("hover", Theme.hover), ("rowOn", Theme.rowOn), ("chip", Theme.chip),
+    private let surfaces: [(String, [Color])] = [
+        ("panel", [Theme.panel]), ("chrome", [Theme.panel, Theme.chrome]), ("raised", [Theme.panel, Theme.raised]),
+        ("sunken", [Theme.panel, Theme.sunken]), ("sunken in a card", [Theme.panel, Theme.raised, Theme.sunken]),
+        ("hover", [Theme.panel, Theme.hover]), ("rowOn", [Theme.panel, Theme.rowOn]), ("chip", [Theme.panel, Theme.chip]),
+        ("floating", [Theme.floating]), ("raised on floating", [Theme.floating, Theme.raised]),
+        ("sunken on floating", [Theme.floating, Theme.sunken]),
+    ]
+
+    /// A tag or a picked segment, on a row that's on. Never holds the faintest text.
+    private let stacked: [(String, [Color])] = [
+        ("chip on a row", [Theme.panel, Theme.rowOn, Theme.chip]), ("hover on a row", [Theme.panel, Theme.rowOn, Theme.hover]),
+        ("chip on floating", [Theme.floating, Theme.chip]), ("hover on floating", [Theme.floating, Theme.hover]),
     ]
 
     func testTextIsReadableOnEverySurface() throws {
@@ -54,28 +66,24 @@ final class ThemeTests: XCTestCase {
             ("text", Theme.text), ("textSecondary", Theme.textSecondary), ("textTertiary", Theme.textTertiary),
             ("accentText", Theme.accentText),
         ], on: surfaces, atLeast: 4.5)
-        try check([("white", .white)], on: [("accent", Theme.accent)], atLeast: 4.5)
+        try check([("text", Theme.text), ("textSecondary", Theme.textSecondary), ("accentText", Theme.accentText)], on: stacked, atLeast: 4.5)
+        try check([("white", .white)], on: [("accent", [Theme.accent]), ("accentHover", [Theme.accentHover])], atLeast: 4.5)
     }
 
     func testStatusTextIsReadable() throws {
         try check([("ok", Theme.ok), ("warn", Theme.warn), ("danger", Theme.danger)],
-                  on: [("panel", Theme.panel), ("raised", Theme.raised), ("floating", Theme.floating), ("rowOn", Theme.rowOn)], atLeast: 4.5)
-        try check([("warn", Theme.warn), ("text", Theme.text)], on: [("warnChip", Theme.warnChip)], atLeast: 4.5)
+                  on: [("panel", [Theme.panel]), ("raised", [Theme.panel, Theme.raised]), ("floating", [Theme.floating]), ("rowOn", [Theme.panel, Theme.rowOn])], atLeast: 4.5)
+        try check([("warn", Theme.warn), ("text", Theme.text)], on: [("warnChip", [Theme.warnChip])], atLeast: 4.5)
     }
 
     func testControlsStandOut() throws {
         try check([("switchOff", Theme.switchOff), ("focus", Theme.focus), ("okDot", Theme.okDot), ("warnDot", Theme.warnDot)],
-                  on: [("panel", Theme.panel), ("sunken", Theme.sunken)], atLeast: 3)
-        try check([("white knob", .white)], on: [("switchOff", Theme.switchOff), ("accent", Theme.accent)], atLeast: 3)
+                  on: [("panel", [Theme.panel]), ("sunken", [Theme.panel, Theme.sunken]), ("sunken on a row", [Theme.panel, Theme.rowOn, Theme.sunken])], atLeast: 3)
+        try check([("white knob", .white)], on: [("switchOff", [Theme.switchOff]), ("accent", [Theme.accent])], atLeast: 3)
     }
 
-    /// What macOS draws for the sidebar's material over a white and a black window, measured
-    /// from the screen on macOS 26. Text has to be readable over both.
     func testTextIsReadableOnGlass() throws {
-        let measured: [(dark: Bool, glass: [Double])] = [
-            (true, [135, 135, 135]), (true, [62, 50, 38]), (false, [217, 217, 217]), (false, [155, 142, 131]),
-        ]
-        for (dark, glass) in measured {
+        for (dark, glass) in self.glass {
             let tinted = try layer(Theme.glassTint, over: glass.map { $0 / 255 }, dark: dark)
             for (name, fill) in [("bare", Color.clear), ("band", Theme.glassBand), ("hover", Theme.glassHover)] {
                 let surface = try layer(fill, over: tinted, dark: dark)

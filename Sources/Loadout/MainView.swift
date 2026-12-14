@@ -30,20 +30,17 @@ struct MainView: View {
                 .frame(width: Self.sidebarWidth)
                 .overlay(alignment: .trailing) { Rectangle().fill(Theme.border).frame(width: 1) }
                 .background { Theme.glassTint.clipShape(Self.leading) }
-                .background { Glass() }
             VStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    header
-                    tabs
-                }
-                .background(Theme.chrome)
+                header.background(Theme.chrome)
+                tabs
                 page.frame(maxWidth: .infinity, maxHeight: .infinity)
                 Hairline()
                 Footer(store: store)
             }
-            .background(Theme.panel)
+            .background { Theme.panel.overlay(Theme.sheen) }
             .clipShape(Self.trailing)
         }
+        .background { Glass() }
         // Three columns don't fit in less. The window takes its smallest size from this, and
         // only a pinned one can be resized: the other fits itself to the screen.
         .frame(minWidth: store.pinned ? 1064 : nil, minHeight: store.pinned ? 520 : nil)
@@ -68,7 +65,7 @@ struct MainView: View {
                     .transition(.opacity)
             }
         }
-        .overlay(Self.shape.strokeBorder(Theme.borderStrong, lineWidth: 1).allowsHitTesting(false))
+        .overlay(Self.shape.strokeBorder(Theme.rim, lineWidth: 1).allowsHitTesting(false))
         .animation(Motion.reveal, value: store.dialog)
         .foregroundStyle(Theme.text)
         .onReceive(NotificationCenter.default.publisher(for: .focusSearch)) { _ in searching = true }
@@ -185,12 +182,7 @@ struct PopupView: View {
                 }
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.floating)
-                .shadow(color: Theme.lift, radius: 1, y: 1)
-                .shadow(color: .black.opacity(0.22), radius: 16, y: 8)
-        )
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.borderStrong, lineWidth: 1))
+        .floatingSurface(radius: 16)
     }
 
     private func portName(_ entry: PortEntry) -> String {
@@ -237,7 +229,7 @@ private struct SearchField: View {
         .padding(.leading, 10)
         .padding(.trailing, store.isSearching ? 5 : 10)
         .frame(height: 32)
-        .well(focused: focused.wrappedValue)
+        .well(radius: 16, focused: focused.wrappedValue)
         .contentShape(Rectangle())
         .onTapGesture { focused.wrappedValue = true }
     }
@@ -254,7 +246,7 @@ private struct PinButton: View {
                 .frame(width: 28, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                        .fill(pinned ? Theme.chip : hovering ? Theme.hover : .clear)
+                        .fill(pinned ? Theme.hover : hovering ? Theme.hover : .clear)
                 )
                 .contentShape(Rectangle())
         }

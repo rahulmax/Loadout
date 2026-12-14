@@ -66,21 +66,21 @@ private struct FileRow: View {
     var body: some View {
         Button { store.openInstructions = file.id } label: {
             HStack(spacing: 10) {
-                Icon(file.name.hasPrefix("rules/") ? "lucide-book-open" : "lucide-file-text", size: 15, stroke: 2)
+                Icon(file.name.hasPrefix("rules/") ? "lucide-book-open" : "lucide-file-text", size: 15, stroke: 1.5)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: file.name).font(.body13Medium).lineLimit(1).truncationMode(.middle)
-                    Text(verbatim: file.who).font(.small).foregroundStyle(selected ? Theme.accentText : Theme.textSecondary).lineLimit(1)
+                    Text(verbatim: file.who).font(.small).foregroundStyle(Theme.textSecondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 Text(verbatim: file.text == nil ? "None yet" : "\(file.tokens.formatted())").font(.small).monospacedDigit()
-                    .foregroundStyle(selected ? Theme.accentText : Theme.textTertiary)
+                    .foregroundStyle(selected ? Theme.textSecondary : Theme.textTertiary)
                     .accessibilityLabel(file.text == nil ? "None yet" : "\(file.tokens) tokens")
             }
-            .foregroundStyle(selected ? Theme.accentText : file.text == nil ? Theme.textSecondary : Theme.text)
+            .foregroundStyle(selected ? Theme.text : file.text == nil ? Theme.textSecondary : Theme.text)
             .padding(.horizontal, 10)
             .frame(height: 46)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Theme.chip : hovering ? Theme.hover : .clear)
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Theme.rowOn : hovering ? Theme.hover : .clear)
             )
             .focusRing(radius: 8)
             .contentShape(Rectangle())

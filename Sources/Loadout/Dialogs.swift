@@ -13,12 +13,7 @@ struct DialogView: View {
             content
                 .padding(22)
                 .frame(width: width)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.floating)
-                        .shadow(color: Theme.lift, radius: 1, y: 1)
-                        .shadow(color: .black.opacity(0.3), radius: 24, y: 12)
-                )
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.borderStrong, lineWidth: 1))
+                .floatingSurface(radius: 20)
                 .accessibilityAddTraits(.isModal)
         }
     }
@@ -118,8 +113,8 @@ private struct ChoiceBox: View {
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, minHeight: detail == nil ? 36 : 50, alignment: .leading)
             // Raised like a button: it's pressed to choose, not typed into.
-            .raisedSurface(selected ? Theme.chip : hovering ? Theme.hover : Theme.raised, radius: 8, line: selected ? Theme.accentLine : Theme.borderStrong)
-            .focusRing(radius: 8)
+            .raisedSurface(selected ? Theme.hover : hovering ? Theme.hover : Theme.raised, radius: 12, lifted: false)
+            .focusRing(radius: 12)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -423,7 +418,7 @@ private struct ToolChecklist: View {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(on ? Theme.accent : .clear)
                     .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(on ? Theme.accent : Theme.textTertiary, lineWidth: 1.5))
-                    .overlay { if on { Icon("lucide-check", size: 12, stroke: 2).foregroundStyle(.white) } }
+                    .overlay { if on { Icon("lucide-check", size: 12, stroke: 1.75).foregroundStyle(.white) } }
                     .frame(width: 16, height: 16)
                 Icon(entry.icon, size: 14)
                 Text(verbatim: entry.name).font(.body13).lineLimit(1)

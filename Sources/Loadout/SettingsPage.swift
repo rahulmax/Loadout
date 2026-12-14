@@ -235,7 +235,7 @@ private struct ChoiceMenu: View {
             .padding(.trailing, 7)
             .frame(height: 28)
             // Raised, where a field is cut in: a menu is pressed, a field is typed in.
-            .raisedSurface(hovering ? Theme.hover : Theme.raised, radius: 7, line: Theme.borderStrong)
+            .raisedSurface(hovering ? Theme.hover : Theme.raised, radius: 14)
             .focusRing(radius: 7)
             .contentShape(Rectangle())
         }
@@ -391,16 +391,18 @@ private struct EnvironmentGroup: View {
 
     var body: some View {
         let variables = store.settingsFiles.environment(store.layer)
+        let column = Self.nameWidth(variables.map(\.name))
         VStack(alignment: .leading, spacing: 8) {
             SectionHead(icon: "lucide-key-round", title: "Environment", detail: "Set for Claude and what it runs") { EmptyView() }
             Card {
                 ForEach(variables, id: \.name) { variable in
-                    row(variable.name, variable.value)
+                    row(variable.name, variable.value, column: column)
                     Hairline()
                 }
                 HStack(spacing: 6) {
-                    InputBox(label: "New variable’s name", text: $name, placeholder: "NAME", mono: true, focused: $nameFocused).frame(width: 190)
-                    InputBox(label: "New variable’s value", text: $value, placeholder: "value", mono: true, focused: $valueFocused)
+                    InputBox(label: "New variable’s name", text: $name, placeholder: "NAME", mono: true, focused: $nameFocused)
+                        .frame(minWidth: 150, maxWidth: column).layoutPriority(1)
+                    InputBox(label: "New variable’s value", text: $value, placeholder: "value", mono: true, focused: $valueFocused).frame(minWidth: 90)
                     Button("Add", action: add).buttonStyle(PushButtonStyle()).disabled(!isValid)
                 }
                 .onSubmit(add)
@@ -417,12 +419,13 @@ private struct EnvironmentGroup: View {
         }
     }
 
-    private func row(_ name: String, _ value: String) -> some View {
+    private func row(_ name: String, _ value: String, column: CGFloat) -> some View {
         let isShown = shown.contains(name)
         return HStack(spacing: 6) {
-            Text(verbatim: name).font(.mono).lineLimit(1).truncationMode(.middle).frame(width: 190, alignment: .leading).help(name)
+            Text(verbatim: name).font(.mono).lineLimit(1).truncationMode(.middle)
+                .frame(minWidth: 150, maxWidth: column, alignment: .leading).layoutPriority(1).help(name)
             if isShown {
-                CommitField(label: name, value: value, mono: true) { if !$0.isEmpty { store.setEnvironment(name, to: $0) } }
+                CommitField(label: name, value: value, mono: true) { if !$0.isEmpty { store.setEnvironment(name, to: $0) } }.frame(minWidth: 90)
             } else {
                 Text(verbatim: "••••••••").font(.mono).foregroundStyle(Theme.textSecondary).accessibilityLabel("Hidden")
                 Spacer(minLength: 4)
@@ -434,6 +437,14 @@ private struct EnvironmentGroup: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 38)
+    }
+
+    /// As wide as the longest name, so they read in full and the values still line up. In a
+    /// narrow window the names give way before the values do.
+    private static func nameWidth(_ names: [String]) -> CGFloat {
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let longest = names.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        return min(max(190, longest.rounded(.up) + 10), 420)
     }
 
     private func add() {
