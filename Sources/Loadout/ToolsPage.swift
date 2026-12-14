@@ -61,15 +61,11 @@ struct ToolsPage: View {
     }
 
     private var head: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(verbatim: title).font(.pageTitle).lineLimit(1)
-            Text(verbatim: summary).font(.body13).foregroundStyle(Theme.textSecondary).lineLimit(1)
-            Spacer(minLength: 12)
+        PageHead(store: store, title: title, summary: summary) {
             if !store.isSearching {
                 Segments(options: ListFilter.allCases.map { ($0, $0.rawValue) }, selection: store.filter) { store.filter = $0 }
             }
         }
-        .frame(height: 30)
     }
 
     // MARK: Banners
@@ -84,18 +80,6 @@ struct ToolsPage: View {
                     if case .expired(let name)? = expired.item.alert { store.signInAgain(expired.item, entry: name) }
                 }
                 .buttonStyle(PushButtonStyle())
-            }
-        }
-        if isClaude && !store.addonInstalled && !store.state.dismissedHints.contains("reload") && !store.readOnly {
-            Banner(
-                icon: "lucide-rotate-cw", warn: false,
-                title: "Open Claude sessions can pick up changes by themselves",
-                message: "This installs a small Claude Code plugin that runs /reload-plugins and /mcp disable for you. It does nothing else."
-            ) {
-                Button("Not now") { store.dismissHint("reload") }.buttonStyle(LinkButtonStyle())
-                Button(store.addonBusy ? "Setting up…" : "Set up") { store.installAddon() }
-                    .buttonStyle(PushButtonStyle(kind: .primary))
-                    .disabled(store.addonBusy)
             }
         }
     }
@@ -219,6 +203,28 @@ struct ToolsPage: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 80)
+    }
+}
+
+/// The title line. For Claude it also switches between tools, settings and CLAUDE.md.
+struct PageHead<Trailing: View>: View {
+    @ObservedObject var store: AppStore
+    let title: String
+    let summary: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(verbatim: title).font(.pageTitle).lineLimit(1).layoutPriority(1)
+            if store.tool == .claude && !store.isSearching {
+                Segments(options: Tab.allCases.map { ($0, $0.rawValue) }, selection: store.visibleTab) { store.open($0) }
+                    .fixedSize()
+            }
+            Text(verbatim: summary).font(.body13).foregroundStyle(Theme.textSecondary).lineLimit(1).help(summary)
+            Spacer(minLength: 12)
+            trailing.fixedSize()
+        }
+        .frame(height: 30)
     }
 }
 

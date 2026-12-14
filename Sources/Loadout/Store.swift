@@ -13,6 +13,21 @@ enum Page: Hashable {
     }
 }
 
+/// What the main area shows for Global or a project. Only Claude has the last two.
+enum Tab: String, CaseIterable {
+    case tools = "Tools", settings = "Settings", instructions = "CLAUDE.md"
+}
+
+/// Text being edited. The store keeps it, so closing the panel or looking at another
+/// page doesn't lose it.
+struct Draft: Equatable {
+    /// The section it belongs to, or nil for the whole file.
+    let section: InstructionDocument.Section?
+    /// What the text was when editing started. Nil when the file didn't exist.
+    let original: String?
+    var text: String
+}
+
 enum ListFilter: String, CaseIterable {
     case all = "All", on = "On", off = "Off"
 }
@@ -128,6 +143,15 @@ final class AppStore: ObservableObject {
     }
     @Published var filter: ListFilter = .all
     @Published var showDormant = false
+    /// Keeps the panel open, and lets it be moved and resized. The panel follows this.
+    @Published var pinned = false
+    @Published private(set) var tab: Tab = .tools
+    /// Which of a project's two settings files the Settings page changes.
+    @Published var projectLayer: SettingsLayer = .local
+    @Published private(set) var settingsFiles = SettingsFiles()
+    @Published private(set) var instructionFiles: [InstructionFile] = []
+    @Published var openInstructions: String?
+    @Published private(set) var drafts: [String: Draft] = [:]
     /// Shows the folder picker. The panel sets this, so the picker opens on top of it.
     var pickFolder: ((@escaping (URL) -> Void) -> Void)?
 
@@ -241,6 +265,7 @@ final class AppStore: ObservableObject {
             lastError = "Could not read settings: \(error.localizedDescription)"
         }
         addonInstalled = ReloadAddon.isInstalled(paths)
+        loadTab()
         loadProjects()
         refreshMenuBar()
     }
@@ -998,7 +1023,21 @@ final class AppStore: ObservableObject {
 
     // MARK: Open sessions
 
-    func installAddon() {
+    /// Runs at launch. It's only ever done once, so taking the plugin out again, here or
+    /// in Claude Code, is final. Older versions asked first, and a no then counts too.
+    func setUpReloading() {
+        guard !readOnly, !engine.state.dismissedHints.contains(Self.reloadDecided) else { return }
+        if addonInstalled {
+            dismissHint(Self.reloadDecided)
+        } else if engine.state.isInstalled(.claude, paths: paths) {
+            installAddon(quietly: true)
+        }
+    }
+
+    private static let reloadDecided = "reload"
+
+    /// `quietly` says nothing when it fails. The next launch tries again.
+    func installAddon(quietly: Bool = false) {
         guard !addonBusy, !readOnly else { return }
         addonBusy = true
         let paths = paths
@@ -1008,9 +1047,10 @@ final class AppStore: ObservableObject {
                 self.addonBusy = false
                 self.addonInstalled = ReloadAddon.isInstalled(paths)
                 if let problem {
-                    self.lastError = "Could not set up reloading: \(problem)"
+                    if !quietly { self.lastError = "Could not set up reloading: \(problem)" }
                 } else {
-                    self.note = Note(text: "Set up. Open sessions now pick up changes by themselves.")
+                    self.dismissHint(Self.reloadDecided)
+                    self.note = Note(text: "Open Claude sessions now pick up changes by themselves. You can turn that off in the ⋯ menu.")
                 }
             }
         }
@@ -1025,12 +1065,13 @@ final class AppStore: ObservableObject {
             await MainActor.run {
                 self.addonBusy = false
                 self.addonInstalled = ReloadAddon.isInstalled(paths)
+                self.dismissHint(Self.reloadDecided)
                 self.note = Note(text: "Open sessions no longer reload by themselves.")
             }
         }
     }
 
-    func dismissHint(_ name: String) {
+    private func dismissHint(_ name: String) {
         engine.state.dismissedHints.insert(name)
         saveState()
         objectWillChange.send()
@@ -1103,6 +1144,151 @@ final class AppStore: ObservableObject {
     func apply(_ preset: Preset) {
         perform("Applied preset \(preset.name) \(whereText)") {
             try engine.apply(preset, scope: scope, inventory: inventory)
+        }
+    }
+
+    // MARK: Settings and CLAUDE.md
+
+    /// The search looks through the tools, so it always shows them.
+    var visibleTab: Tab { tool == .claude && selectedClient == nil && !isSearching ? tab : .tools }
+
+    func open(_ newTab: Tab) {
+        tab = newTab
+        popup = nil
+        cursor = nil
+        note = nil
+        loadTab()
+    }
+
+    private func loadTab() {
+        switch tab {
+        case .tools: break
+        case .settings: settingsFiles = SettingsFiles.load(paths, project: scope.projectPath)
+        case .instructions:
+            instructionFiles = InstructionFile.find(paths, scope: scope)
+            if !instructionFiles.contains(where: { $0.id == openInstructions }) {
+                openInstructions = (instructionFiles.first { $0.text != nil } ?? instructionFiles.first)?.id
+            }
+        }
+    }
+
+    var layer: SettingsLayer { scope.projectPath == nil ? .user : projectLayer }
+
+    private func draftKey(_ url: URL, _ section: InstructionDocument.Section?) -> String {
+        url.path + (section.map { "\n\($0.content)" } ?? "")
+    }
+
+    func draft(_ url: URL, section: InstructionDocument.Section? = nil) -> Draft? { drafts[draftKey(url, section)] }
+
+    func edit(_ url: URL, section: InstructionDocument.Section? = nil, original: String?, text: String) {
+        drafts[draftKey(url, section)] = Draft(section: section, original: original, text: text)
+    }
+
+    /// Opens a whole file as text. One that doesn't exist yet starts with `template`.
+    func startEditing(_ url: URL, template: String = "") {
+        guard draft(url) == nil else { return }
+        let now = try? String(contentsOf: url, encoding: .utf8)
+        edit(url, original: now, text: now ?? template)
+    }
+
+    func updateDraft(_ text: String, in url: URL, section: InstructionDocument.Section? = nil) {
+        drafts[draftKey(url, section)]?.text = text
+    }
+
+    func discardDraft(_ url: URL, section: InstructionDocument.Section? = nil) { drafts[draftKey(url, section)] = nil }
+
+    /// Text that would be lost by quitting.
+    var hasUnsavedText: Bool { drafts.values.contains { $0.text != ($0.original ?? "") } }
+
+    /// Going back to what a project would have anyway takes the setting out of its file.
+    /// The shared file keeps it, because other people's own settings can differ.
+    func set(_ field: SettingField, to value: SettingValue?) {
+        let layer = layer
+        var value = value
+        if layer != .shared, value == settingsFiles.inherited(field, at: layer) { value = nil }
+        let before = settingsFiles.resolve(field, at: layer).value
+        if value == before, settingsFiles.value(field, in: layer) == value { return }
+        perform("Changed “\(field.title)” \(settingsPlace)", reaches: false) {
+            try engine.setSetting(field, to: value, layer: layer, project: scope.projectPath)
+        }
+    }
+
+    func reset(_ field: SettingField) {
+        perform("“\(field.title)” is back to \(layer == .user ? "the default" : "what it was without this file")", reaches: false) {
+            try engine.setSetting(field, to: nil, layer: layer, project: scope.projectPath)
+        }
+    }
+
+    private var settingsPlace: String {
+        guard let project = selectedProject else { return "in every project" }
+        return "in \(project.name)\(layer == .shared ? ", for everyone" : "")"
+    }
+
+    func addRule(_ rule: String, to list: RuleList) {
+        let rules = settingsFiles.rules(list, in: layer)
+        guard !rules.contains(rule) else { return }
+        perform("Added \(rule) to \(list.title) \(settingsPlace)", reaches: false) {
+            try engine.setRules(list, rules + [rule], layer: layer, project: scope.projectPath)
+        }
+    }
+
+    func removeRule(_ rule: String, from list: RuleList) {
+        let rules = settingsFiles.rules(list, in: layer).filter { $0 != rule }
+        perform("Removed \(rule) from \(list.title) \(settingsPlace)", reaches: false) {
+            try engine.setRules(list, rules, layer: layer, project: scope.projectPath)
+        }
+    }
+
+    /// Never says the value: these are often keys.
+    func setEnvironment(_ name: String, to value: String?) {
+        perform("\(value == nil ? "Removed" : "Saved") \(name) \(settingsPlace)", reaches: false) {
+            try engine.setEnvironment(name, to: value, layer: layer, project: scope.projectPath)
+        }
+    }
+
+    /// Saves a whole settings or instruction file from its draft.
+    func saveDraft(_ url: URL) {
+        guard let draft = draft(url) else { return }
+        let isSettings = url.pathExtension == "json"
+        let saved = perform("Saved \(url.lastPathComponent)", reaches: isSettings) {
+            try engine.saveText(draft.text, to: url, base: draft.original)
+            if let project = scope.projectPath, url.lastPathComponent == "CLAUDE.local.md" {
+                GitExclude.exclude("CLAUDE.local.md", in: paths.folder(project))
+            }
+        }
+        if saved { discardDraft(url) }
+    }
+
+    func set(_ section: InstructionDocument.Section, in file: InstructionFile, on: Bool) {
+        change(section, in: file, "“\(section.heading ?? "")” is \(on ? "on" : "off") in \(file.name)") { try $0.set($1, on: on) }
+    }
+
+    func saveDraft(of section: InstructionDocument.Section, in file: InstructionFile) {
+        guard let draft = draft(file.url, section: section) else { return }
+        let saved = change(section, in: file, "Saved “\(section.heading ?? "the start")” in \(file.name)") { try $0.replace($1, with: draft.text) }
+        if saved { discardDraft(file.url, section: section) }
+    }
+
+    func addSection(_ text: String, to file: InstructionFile) -> Bool {
+        perform("Added a section to \(file.name)", reaches: false) {
+            var document = InstructionDocument(try String(contentsOf: file.url, encoding: .utf8))
+            document.append(text)
+            try engine.saveText(document.text, to: file.url, base: file.text)
+        }
+    }
+
+    /// Works on the file as it is now, so a change made elsewhere to another section stays.
+    @discardableResult
+    private func change(
+        _ section: InstructionDocument.Section, in file: InstructionFile, _ message: String,
+        _ work: (inout InstructionDocument, Int) throws -> Void
+    ) -> Bool {
+        perform(message, reaches: false) {
+            let now = try String(contentsOf: file.url, encoding: .utf8)
+            var document = InstructionDocument(now)
+            guard document.isFaithful, let id = document.find(section) else { throw LoadoutError.editedElsewhere(file.name) }
+            try work(&document, id)
+            try engine.saveText(document.text, to: file.url, base: now)
         }
     }
 }

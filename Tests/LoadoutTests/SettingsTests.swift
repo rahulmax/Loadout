@@ -178,3 +178,83 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(SettingsFiles.problem("{\n  \"a\": 1,\n  \"b\": oops\n}"), "That isn’t valid JSON. Look at line 3.")
     }
 }
+
+@MainActor
+final class EditingTests: XCTestCase {
+    private let text = "# T\n\n## A\none\n\n## B\ntwo\n"
+
+    private func open(_ f: Fixture) throws -> (AppStore, InstructionFile) {
+        try f.write(f.paths.folder(f.project).appendingPathComponent("CLAUDE.md"), text)
+        let store = AppStore(home: f.home, initialScope: .project(f.project))
+        store.open(.instructions)
+        return (store, try XCTUnwrap(store.instructionFiles.first))
+    }
+
+    private func onDisk(_ file: InstructionFile) throws -> String { try String(contentsOf: file.url, encoding: .utf8) }
+
+    func testASwitchAndUndo() throws {
+        let f = try Fixture()
+        let (store, file) = try open(f)
+        store.set(file.document.sections[1], in: file, on: false)
+        XCTAssertEqual(store.instructionFiles.first?.document.sections.map(\.on), [true, false, true])
+        store.undo()
+        XCTAssertEqual(try onDisk(file), text)
+    }
+
+    func testSavingASectionKeepsAChangeMadeElsewhere() throws {
+        let f = try Fixture()
+        let (store, file) = try open(f)
+        let section = file.document.sections[1]
+        store.edit(file.url, section: section, original: section.content, text: "## A\nmine")
+        XCTAssertTrue(store.hasUnsavedText)
+        try f.write(file.url, "# T\n\n## New\nx\n\n## A\none\n\n## B\ntheirs\n")
+        store.saveDraft(of: section, in: file)
+        XCTAssertEqual(try onDisk(file), "# T\n\n## New\nx\n\n## A\nmine\n\n## B\ntheirs\n")
+        XCTAssertFalse(store.hasUnsavedText)
+    }
+
+    func testSavingASectionThatChangedElsewhereKeepsTheDraft() throws {
+        let f = try Fixture()
+        let (store, file) = try open(f)
+        let section = file.document.sections[1]
+        store.edit(file.url, section: section, original: section.content, text: "## A\nmine")
+        try f.write(file.url, "## A\ntheirs\n")
+        store.saveDraft(of: section, in: file)
+        XCTAssertEqual(try onDisk(file), "## A\ntheirs\n")
+        XCTAssertNotNil(store.lastError)
+        XCTAssertNotNil(store.draft(file.url, section: section))
+    }
+
+    func testGoingBackToTheInheritedValueClearsTheProjectsFile() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeSettings, ["spinnerTipsEnabled": false])
+        let store = AppStore(home: f.home, initialScope: .project(f.project))
+        store.open(.settings)
+        let tips = try XCTUnwrap(SettingField.all.first { $0.key == "spinnerTipsEnabled" })
+        store.set(tips, to: .bool(true))
+        XCTAssertEqual(try readJSONObject(f.paths.claudeLocal(f.project))["spinnerTipsEnabled"] as? Bool, true)
+        store.set(tips, to: .bool(false))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.paths.claudeLocal(f.project).path))
+        // The shared file says it out loud, because a teammate's own settings can differ.
+        store.projectLayer = .shared
+        store.set(tips, to: .bool(false))
+        XCTAssertEqual(try readJSONObject(f.paths.claudeShared(f.project))["spinnerTipsEnabled"] as? Bool, false)
+    }
+
+    func testTheReloadPluginIsNotPutBackAfterItWasTurnedOff() throws {
+        let f = try Fixture()
+        try f.write(f.paths.stateFile, #"{"dismissedHints": ["reload"]}"#)
+        let store = AppStore(home: f.home)
+        store.setUpReloading()
+        XCTAssertFalse(store.addonBusy)
+    }
+
+    func testRulesForSomeFilesAreNotCountedAsAlwaysLoaded() throws {
+        let f = try Fixture()
+        let rules = f.paths.folder(f.project).appendingPathComponent(".claude/rules")
+        try f.write(rules.appendingPathComponent("a.md"), "---\npaths: src/**\n---\n# A\nx\n")
+        try f.write(rules.appendingPathComponent("b.md"), "# B\npaths: no\n")
+        let found = InstructionFile.find(f.paths, scope: .project(f.project)).filter { $0.name.hasPrefix("rules/") }
+        XCTAssertEqual(found.map(\.isConditional), [true, false])
+    }
+}

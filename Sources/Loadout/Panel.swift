@@ -20,6 +20,9 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var observers: [Any] = []
 
     private static let size = NSSize(width: 1320, height: 1024)
+    /// Narrower than this, three columns no longer fit.
+    private static let smallest = NSSize(width: 1040, height: 520)
+    private var openedAt = Date.distantPast
 
     init(store: AppStore, ports: PortsStore) {
         self.store = store
@@ -67,6 +70,14 @@ final class PanelController: NSObject, NSWindowDelegate {
         drawItem()
         // The browser has to be able to come in front while a sign-in waits for it.
         panel.level = isSigningIn ? .normal : .floating
+        if panel.isMovable != store.pinned { pinChanged() }
+    }
+
+    private func pinChanged() {
+        panel.isMovable = store.pinned
+        panel.styleMask = store.pinned ? [.borderless, .nonactivatingPanel, .resizable] : [.borderless, .nonactivatingPanel]
+        panel.contentMinSize = store.pinned ? Self.smallest : .zero
+        item.button?.highlight(panel.isVisible && !store.pinned)
     }
 
     private var isSigningIn: Bool {
@@ -121,10 +132,12 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func open() {
         store.panelOpened()
         ports.startAutoRefresh()
-        place()
+        openedAt = Date()
+        // A pinned panel comes back where it was, unless that screen is gone.
+        if !store.pinned || !NSScreen.screens.contains(where: { $0.visibleFrame.contains(NSPoint(x: panel.frame.midX, y: panel.frame.maxY - 27)) }) { place() }
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(nil)
-        item.button?.highlight(true)
+        item.button?.highlight(!store.pinned)
         monitors = [
             // Only sees clicks in other apps, so it's a click away from Loadout.
             NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
@@ -158,10 +171,16 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     /// A folder picker or a sign-in takes the user out of the panel, and they come back to it.
-    private var isHeld: Bool { picking || isSigningIn }
+    private var isHeld: Bool { store.pinned || picking || isSigningIn }
 
     private func closeUnlessHeld() {
         if !isHeld { close() }
+    }
+
+    /// A pinned panel can have been open for hours while the files changed.
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard store.pinned, !picking, Date().timeIntervalSince(openedAt) > 1 else { return }
+        store.reload()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -202,7 +221,15 @@ final class PanelController: NSObject, NSWindowDelegate {
         let command = event.modifierFlags.contains(.command)
         let typing = panel.firstResponder is NSText
         if store.dialog != nil { return escapeDialog(event) }
+        let showsTools = store.visibleTab == .tools
         switch event.keyCode {
+        case 35 where command: // P
+            store.pinned.toggle()
+            return true
+        case 6 where command && typing && !showsTools: // Z belongs to the text being edited.
+            let undo = panel.firstResponder?.undoManager
+            if event.modifierFlags.contains(.shift) { undo?.redo() } else { undo?.undo() }
+            return true
         case 3 where command: // F
             store.cursor = nil
             NotificationCenter.default.post(name: .focusSearch, object: nil)
@@ -214,7 +241,9 @@ final class PanelController: NSObject, NSWindowDelegate {
                 store.query = ""
             } else if store.cursor != nil {
                 store.cursor = nil
-            } else {
+            } else if typing && !showsTools {
+                panel.makeFirstResponder(nil)
+            } else if !store.pinned {
                 close()
             }
             return true
@@ -223,7 +252,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             return false
         case 125, 126, 123, 124:
             let direction: AppStore.Direction = [125: .down, 126: .up, 123: .left][event.keyCode] ?? .right
-            if command || store.selectedClient != nil && !store.isSearching { return false }
+            if command || !showsTools || store.selectedClient != nil && !store.isSearching { return false }
             // Left and right belong to the text while it's being typed.
             if typing && direction != .down { return false }
             if typing {

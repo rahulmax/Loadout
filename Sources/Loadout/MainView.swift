@@ -34,7 +34,11 @@ struct MainView: View {
                     if store.selectedClient != nil && !store.isSearching {
                         ClientPage(store: store)
                     } else {
-                        ToolsPage(store: store)
+                        switch store.visibleTab {
+                        case .tools: ToolsPage(store: store)
+                        case .settings: SettingsPage(store: store)
+                        case .instructions: InstructionsPage(store: store)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -71,8 +75,11 @@ struct MainView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            BrandMark()
-            Text("Loadout").font(.sectionTitle)
+            Group {
+                BrandMark()
+                Text("Loadout").font(.sectionTitle)
+            }
+            .allowsHitTesting(false)
             SearchField(store: store, focused: $searching)
                 .padding(.leading, 2)
             if store.availableHarnesses.count > 1 {
@@ -87,10 +94,12 @@ struct MainView: View {
                 store.refreshConnectors()
                 ports.refresh()
             }
+            PinButton(pinned: $store.pinned)
             OptionsMenu(store: store)
         }
         .padding(.horizontal, 16)
         .frame(height: 54)
+        .background { if store.pinned { WindowDragArea() } }
     }
 }
 
@@ -195,6 +204,40 @@ private struct SearchField: View {
     }
 }
 
+private struct PinButton: View {
+    @Binding var pinned: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        Button { pinned.toggle() } label: {
+            Icon("lucide-pin", size: 15)
+                .foregroundStyle(pinned ? Theme.accentText : hovering ? Theme.text : Theme.textSecondary)
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+                        .fill(pinned ? Theme.chip : hovering ? Theme.hover : .clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .onHover { hovering = $0 }
+        .help(pinned ? "Unpin (⌘P). Clicking away closes Loadout again" : "Keep Loadout open (⌘P). You can then drag it by this bar and resize it")
+        .accessibilityLabel("Keep open")
+        .accessibilityAddTraits(pinned ? [.isToggle, .isSelected] : .isToggle)
+    }
+}
+
+/// The empty parts of the header move a pinned panel, like a title bar.
+private struct WindowDragArea: NSViewRepresentable {
+    private final class DragView: NSView {
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
 private struct OptionsMenu: View {
     @ObservedObject var store: AppStore
 
@@ -261,7 +304,12 @@ private struct Footer: View {
         if store.isSearching { return "" }
         if let client = store.selectedClient { return "Changes to logins reload open \(client.name) sessions." }
         switch store.tool {
-        case .claude: break
+        case .claude:
+            switch store.visibleTab {
+            case .tools: break
+            case .settings: return "Open sessions pick up most of these right away. The rest start with the next session."
+            case .instructions: return "New sessions read these. An open one reads them again after /compact."
+            }
         case .cursor: return "Cursor keeps its own switches. Loadout only shows them."
         default: return "\(store.tool.label) picks up changes in its next session."
         }

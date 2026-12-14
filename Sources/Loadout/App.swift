@@ -41,11 +41,28 @@ enum LoadoutApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PanelController?
+    private var store: AppStore?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Tests load the app too, and shouldn't put anything in the menu bar.
         guard NSClassFromString("XCTestCase") == nil else { return }
-        panel = PanelController(store: AppStore(), ports: PortsStore())
+        let store = AppStore()
+        self.store = store
+        panel = PanelController(store: store, ports: PortsStore())
+        store.setUpReloading()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard store?.hasUnsavedText == true else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Quit without saving?"
+        alert.informativeText = "You have text in Loadout that isn’t saved yet."
+        alert.addButton(withTitle: "Keep editing")
+        alert.addButton(withTitle: "Quit anyway")
+        NSApp.activate(ignoringOtherApps: true)
+        // Above the panel, which floats.
+        alert.window.level = .modalPanel
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
     }
 }
 
@@ -116,6 +133,18 @@ enum SnapshotRenderer {
             ("add-project", { $0.dialog = .addProject("/tmp/new-client-site") }),
             ("global-off", { $0.dialog = .globalOff }),
             ("codex", { $0.show(.codex) }),
+            ("settings", { $0.open(.settings) }),
+            ("settings-shared", { $0.projectLayer = .shared; $0.open(.settings) }),
+            ("settings-global", { $0.open(.global); $0.open(.settings) }),
+            ("settings-text", { $0.open(.global); $0.open(.settings); $0.startEditing($0.paths.claudeSettings) }),
+            ("claude-md", { $0.open(.instructions) }),
+            ("claude-md-global", { store in
+                store.open(.global)
+                store.open(.instructions)
+                if let file = store.instructionFiles.first, let section = file.document.sections.dropFirst().first {
+                    store.edit(file.url, section: section, original: section.content, text: section.content)
+                }
+            }),
         ]
     }
 }

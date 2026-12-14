@@ -98,7 +98,7 @@ struct SettingField: Identifiable {
         .init(key: "model", group: .model, title: "Model", detail: "What new sessions start with.",
               control: choices((nil, "Your account’s default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"),
                                ("fable", "Fable"), ("opusplan", "Opus to plan, Sonnet to build"))),
-        .init(key: "effortLevel", group: .model, title: "Effort", detail: "A level picked with /effort is saved per model and wins over this.",
+        .init(key: "effortLevel", group: .model, title: "Effort", detail: "A level picked with /effort wins over this.",
               control: choices((nil, "The model’s default"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"))),
         .init(key: "fastMode", group: .model, title: "Fast mode", detail: "Faster answers at a higher price.", control: .toggle(), standard: .bool(false)),
         .init(key: "outputStyle", group: .model, title: "Output style", detail: "How Claude writes its answers.",
@@ -253,6 +253,13 @@ struct SettingsFiles: Equatable {
         return Resolved(value: found, source: source, overriddenBy: stronger)
     }
 
+    /// What a field would be if this file didn't set it.
+    func inherited(_ field: SettingField, at layer: SettingsLayer) -> SettingValue? {
+        var without = self
+        without.parsed[layer] = nil
+        return without.resolve(field, at: layer).value
+    }
+
     func rules(_ list: RuleList, in layer: SettingsLayer) -> [String] {
         (json(layer)["permissions"] as? [String: Any])?[list.rawValue] as? [String] ?? []
     }
@@ -326,7 +333,8 @@ extension Engine {
     /// Writes a whole file, unless it changed since `base` was read.
     func saveText(_ text: String, to url: URL, base: String?) throws {
         let now = try? String(contentsOf: url, encoding: .utf8)
-        guard now == base else { throw LoadoutError.editedElsewhere(url.lastPathComponent) }
+        // A file that's there but isn't text reads as missing.
+        guard now == base, base != nil || !FileManager.default.fileExists(atPath: url.path) else { throw LoadoutError.editedElsewhere(url.lastPathComponent) }
         try writer.writeText(text, to: url)
     }
 }

@@ -27,6 +27,12 @@ struct InstructionFile: Identifiable, Equatable {
     /// Other tools read AGENTS.md as it is, so a section commented out there would still reach them.
     var hasSwitches: Bool { kind != .agents && document.isFaithful }
 
+    /// A rule with `paths` only loads once Claude works on a matching file.
+    var isConditional: Bool {
+        guard name.hasPrefix("rules/"), let start = document.sections.first?.content, start.hasPrefix("---\n") else { return false }
+        return start.components(separatedBy: "\n").contains { $0.hasPrefix("paths:") }
+    }
+
     /// Estimated, for what Claude gets once the sections that are off are gone.
     var tokens: Int { document.sections.filter(\.on).reduce(0) { $0 + $1.tokens } }
 
@@ -102,10 +108,10 @@ struct InstructionDocument: Equatable {
             let lines = content.components(separatedBy: "\n").dropFirst(heading == nil ? 0 : 1)
             let first = lines.first { line in
                 let plain = line.trimmingCharacters(in: .whitespaces)
-                return !plain.isEmpty && !plain.hasPrefix("```") && !plain.hasPrefix("---")
+                return !plain.isEmpty && !["```", "---", "|", "<!--"].contains(where: plain.hasPrefix)
             } ?? ""
             return first.trimmingCharacters(in: CharacterSet(charactersIn: " #>-*\t")).replacingOccurrences(of: "**", with: "")
-                .replacingOccurrences(of: "`", with: "")
+                .replacingOccurrences(of: "`", with: "").replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
         }
 
         fileprivate var raw: String { on ? content + trailing : "\(InstructionDocument.open)\n\(content)\n-->\(trailing)" }
@@ -230,6 +236,12 @@ struct InstructionDocument: Equatable {
         var errorDescription: String? {
             "This section has a comment ending (-->) in it, so it can’t be turned off. Take that out first."
         }
+    }
+
+    /// The same section in this copy of the file, which may have moved.
+    func find(_ section: Section) -> Int? {
+        let same = sections.filter { $0.content == section.content }
+        return (same.first { $0.id == section.id } ?? same.first)?.id
     }
 
     mutating func set(_ id: Int, on: Bool) throws {
