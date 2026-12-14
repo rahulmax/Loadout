@@ -49,14 +49,14 @@ struct SettingsPage: View {
     private var controls: some View {
         ScrollView {
             HStack(alignment: .top, spacing: 16) {
-                VStack(spacing: 18) {
+                VStack(spacing: 28) {
                     group(.model)
                     group(.context)
                     group(.notifications)
                     EnvironmentGroup(store: store)
                 }
                 .frame(maxWidth: .infinity)
-                VStack(spacing: 18) {
+                VStack(spacing: 28) {
                     group(.permissions)
                     group(.interface)
                     group(.system)
@@ -64,13 +64,14 @@ struct SettingsPage: View {
                 .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 20)
         }
     }
 
     private func group(_ group: SettingField.Group) -> some View {
         let fields = SettingField.all.filter { $0.group == group && (layer == .user || !$0.userOnly) }
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 8) {
             SectionHead(icon: group.icon, title: group.rawValue, detail: "") { EmptyView() }
             Card {
                 ForEach(fields) { field in
@@ -233,8 +234,9 @@ private struct ChoiceMenu: View {
             .padding(.leading, 10)
             .padding(.trailing, 7)
             .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(hovering ? Theme.hover : Theme.sunken))
-            .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(Theme.borderStrong, lineWidth: 1))
+            // Raised, where a field is cut in: a menu is pressed, a field is typed in.
+            .raisedSurface(hovering ? Theme.hover : Theme.raised, radius: 7, line: Theme.borderStrong)
+            .focusRing(radius: 7)
             .contentShape(Rectangle())
         }
         .menuStyle(.button)
@@ -295,11 +297,7 @@ struct InputBox: View {
             }
             .padding(.horizontal, 9)
             .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.sunken))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                    .strokeBorder(focused.wrappedValue ? Theme.focus : Theme.borderStrong, lineWidth: focused.wrappedValue ? 2 : 1)
-            )
+            .well(focused: focused.wrappedValue)
             .accessibilityLabel(label)
     }
 }
@@ -393,7 +391,7 @@ private struct EnvironmentGroup: View {
 
     var body: some View {
         let variables = store.settingsFiles.environment(store.layer)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             SectionHead(icon: "lucide-key-round", title: "Environment", detail: "Set for Claude and what it runs") { EmptyView() }
             Card {
                 ForEach(variables, id: \.name) { variable in

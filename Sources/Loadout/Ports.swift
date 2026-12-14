@@ -731,7 +731,7 @@ struct SidebarPorts: View {
             .scrollDisabled(CGFloat(rows.count) <= Self.maxRows)
             .frame(height: min(CGFloat(rows.count), Self.maxRows) * (Self.rowHeight + 1))
         }
-        .padding(10)
+        .padding(8)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }
@@ -781,6 +781,7 @@ private struct PortRow: View {
             .padding(.horizontal, 10)
             .frame(height: 27)
             .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(selected ? Theme.glassSelected : hovering ? Theme.glassHover : .clear))
+            .focusRing()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

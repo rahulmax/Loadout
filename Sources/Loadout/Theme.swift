@@ -41,8 +41,10 @@ enum Theme {
 
     // On the frosted sidebar. The tint is as thin as it can be with text still
     // readable over a white window and a black one; tests hold it to that.
-    static let glassTint = Color(nsColor: dynamic { NSColor(srgbRed: $0 ? 0.06 : 0.97, green: $0 ? 0.07 : 0.975, blue: $0 ? 0.075 : 0.98, alpha: 0.5) })
+    static let glassTint = Color(nsColor: dynamic { NSColor(srgbRed: $0 ? 0.06 : 0.97, green: $0 ? 0.07 : 0.975, blue: $0 ? 0.075 : 0.98, alpha: $0 ? 0.55 : 0.5) })
     static let glassBand = Color(nsColor: dynamic { NSColor(white: 0, alpha: $0 ? 0.26 : 0.05) })
+    /// The soft edge under a raised surface. In light it stays faint: a darker one smudges above the top edge.
+    static let lift = Color(nsColor: dynamic { NSColor(white: 0, alpha: $0 ? 0.32 : 0.10) })
     static let glassHover = overlay(0.07, 0.06)
     static let glassSelected = overlay(0.14, 0.11)
 
@@ -71,6 +73,17 @@ enum Theme {
 }
 
 // MARK: - Surfaces
+
+struct FocusRing: ViewModifier {
+    let radius: CGFloat
+    @Environment(\.isFocused) private var focused
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if focused { RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Theme.focus, lineWidth: 2) }
+        }
+    }
+}
 
 /// Frosted glass that shows what's behind the window. Only the left corners are round,
 /// because that's the edge the sidebar sits on.
@@ -108,17 +121,20 @@ extension View {
         return background {
             shape.fill(fill)
                 .overlay(shape.fill(LinearGradient(colors: [Theme.highlight.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)))
-                .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+                .shadow(color: Theme.lift, radius: 1, y: 1)
         }
         .overlay(shape.strokeBorder(line, lineWidth: 1))
     }
 
     /// Something to type or choose in: darker than what it's cut into.
-    func well(radius: CGFloat = 7, focused: Bool = false) -> some View {
+    func well(radius: CGFloat = 7, focused: Bool = false, line: Color = Theme.borderStrong) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return background(shape.fill(Theme.sunken.shadow(.inner(color: .black.opacity(0.22), radius: 2, y: 1))))
-            .overlay(shape.strokeBorder(focused ? Theme.focus : Theme.borderStrong, lineWidth: focused ? 2 : 1))
+            .overlay(shape.strokeBorder(focused ? Theme.focus : line, lineWidth: focused ? 2 : 1))
     }
+
+    /// The ring that shows where the keyboard is. Draw it inside a button's label.
+    func focusRing(radius: CGFloat = Theme.radius) -> some View { modifier(FocusRing(radius: radius)) }
 }
 
 extension Font {
@@ -137,21 +153,25 @@ enum Motion {
     static let reveal = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.2)
 }
 
+
 // MARK: - Icons
 
 /// Lucide for actions and groups, Simple Icons for brands. Both ship in Resources/Icons.
 struct Icon: View {
     let name: String
     var size: CGFloat = 16
+    /// Rendered stroke in points, whatever the size: 1.5 beside regular text, 2 beside medium and semibold.
+    var stroke: CGFloat = 1.5
 
-    init(_ name: String, size: CGFloat = 16) {
+    init(_ name: String, size: CGFloat = 16, stroke: CGFloat = 1.5) {
         self.name = name
         self.size = size
+        self.stroke = stroke
     }
 
     var body: some View {
         Group {
-            if let image = Self.image(name) {
+            if let image = Self.image(name, size: size, stroke: stroke) {
                 Image(nsImage: image).resizable().renderingMode(.template).scaledToFit()
             } else {
                 Image(systemName: "square.dashed").resizable().scaledToFit()
@@ -163,11 +183,16 @@ struct Icon: View {
 
     @MainActor private static var cache: [String: NSImage] = [:]
 
-    @MainActor private static func image(_ name: String) -> NSImage? {
-        if let cached = cache[name] { return cached }
-        guard let url = folder?.appendingPathComponent("\(name).svg"), let image = NSImage(contentsOf: url) else { return nil }
+    @MainActor private static func image(_ name: String, size: CGFloat, stroke: CGFloat) -> NSImage? {
+        let key = "\(name)/\(size)/\(stroke)"
+        if let cached = cache[key] { return cached }
+        guard let url = folder?.appendingPathComponent("\(name).svg"), var svg = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        // Lucide draws on a 24 grid, so a fixed stroke shrinks with the icon. Brands are filled and have none.
+        let drawn = (stroke * 24 / size * 100).rounded() / 100
+        svg = svg.replacingOccurrences(of: "stroke-width=\"2\"", with: "stroke-width=\"\(drawn)\"")
+        guard let image = NSImage(data: Data(svg.utf8)) else { return nil }
         image.isTemplate = true
-        cache[name] = image
+        cache[key] = image
         return image
     }
 
@@ -216,9 +241,13 @@ struct Icon: View {
 // MARK: - Buttons
 
 struct PressableButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .focusRing()
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .animation(Motion.press, value: configuration.isPressed)
     }
 }
@@ -237,6 +266,7 @@ struct PushButtonStyle: ButtonStyle {
         let kind: Kind
         @State private var hovering = false
         @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         private var text: Color {
             guard isEnabled else { return Theme.textTertiary }
@@ -256,11 +286,13 @@ struct PushButtonStyle: ButtonStyle {
                 .frame(height: 30)
                 .raisedSurface(
                     kind == .primary && isEnabled ? Theme.accent : hovering && isEnabled ? Theme.hover : Theme.raised,
+                    radius: 7,
                     line: kind == .danger ? Theme.danger : kind == .primary && isEnabled ? Theme.highlight : Theme.borderStrong
                 )
-                .brightness(kind == .primary && hovering && isEnabled ? -0.06 : 0)
+                .brightness(kind == .primary && hovering && isEnabled ? -0.06 : configuration.isPressed ? -0.04 : 0)
+                .focusRing(radius: 7)
                 .contentShape(Rectangle())
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
                 .onHover { hovering = $0 }
                 .animation(Motion.hover, value: hovering)
                 .animation(Motion.press, value: configuration.isPressed)
@@ -281,6 +313,7 @@ struct LinkButtonStyle: ButtonStyle {
                 .underline(hovering)
                 .padding(.horizontal, 8)
                 .frame(height: 28)
+                .focusRing()
                 .contentShape(Rectangle())
                 .opacity(configuration.isPressed ? 0.8 : 1)
                 .onHover { hovering = $0 }
@@ -341,7 +374,7 @@ struct PageTabs<Value: Hashable>: View {
                 let selected = option.value == selection
                 Button { pick(option.value) } label: {
                     HStack(spacing: 7) {
-                        Icon(option.icon, size: 15)
+                        Icon(option.icon, size: 15, stroke: 2)
                         Text(verbatim: option.label).font(.body13Medium).lineLimit(1)
                     }
                     .foregroundStyle(selected ? Theme.text : hovered == option.value ? Theme.text : Theme.textSecondary)
@@ -356,6 +389,7 @@ struct PageTabs<Value: Hashable>: View {
                             RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.raised).padding(.vertical, 4)
                         }
                     }
+                    .focusRing(radius: 8)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -373,6 +407,8 @@ struct PageTabs<Value: Hashable>: View {
 // MARK: - Controls
 
 struct LoadoutSwitchStyle: ToggleStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             // Off is an outline. Most things are off, and forty gray pills shout over the few that aren't.
@@ -385,7 +421,8 @@ struct LoadoutSwitchStyle: ToggleStyle {
                         .frame(width: configuration.isOn ? 14 : 10, height: configuration.isOn ? 14 : 10)
                         .padding(configuration.isOn ? 2 : 4)
                 }
-                .animation(.easeOut(duration: 0.15), value: configuration.isOn)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
+                .focusRing(radius: 9)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -425,6 +462,7 @@ struct Segments<Value: Hashable>: View {
                         .padding(.horizontal, 10)
                         .frame(height: height)
                         .background { if selected { Color.clear.raisedSurface(Theme.hover, radius: 5) } }
+                        .focusRing(radius: 5)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -432,8 +470,7 @@ struct Segments<Value: Hashable>: View {
             }
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.sunken))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .well(radius: 7)
     }
 }
 
@@ -525,6 +562,7 @@ struct Card<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         VStack(spacing: 0) { content }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .raisedSurface(radius: 10)
     }
 }
@@ -543,7 +581,7 @@ struct Banner<Actions: View>: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Icon(icon).foregroundStyle(warn ? Theme.warn : Theme.accentText)
+            Icon(icon, stroke: 2).foregroundStyle(warn ? Theme.warn : Theme.accentText)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: title).font(.body13Medium).foregroundStyle(Theme.text)
                 if let message { Text(verbatim: message).font(.small).foregroundStyle(Theme.textSecondary) }
@@ -552,8 +590,10 @@ struct Banner<Actions: View>: View {
             Spacer(minLength: 12)
             actions
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
         .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(warn ? Theme.warnChip : Theme.rowOn))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(warn ? Theme.warnChip : Theme.rowOn))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder((warn ? Theme.warn : Theme.accentLine).opacity(0.3), lineWidth: 1))
     }
 }

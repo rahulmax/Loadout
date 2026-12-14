@@ -23,10 +23,11 @@ struct InstructionsPage: View {
             HStack(alignment: .top, spacing: 16) {
                 ScrollView {
                     VStack(spacing: 2) { ForEach(files) { FileRow(store: store, file: $0, selected: $0.id == open?.id) } }
+                        .padding(.top, 12)
                 }
                 .frame(width: 250)
                 if let open {
-                    InstructionDetail(store: store, file: open).id(open.id)
+                    InstructionDetail(store: store, file: open).id(open.id).padding(.top, 12)
                 } else {
                     Spacer()
                 }
@@ -65,7 +66,7 @@ private struct FileRow: View {
     var body: some View {
         Button { store.openInstructions = file.id } label: {
             HStack(spacing: 10) {
-                Icon(file.name.hasPrefix("rules/") ? "lucide-book-open" : "lucide-file-text", size: 15)
+                Icon(file.name.hasPrefix("rules/") ? "lucide-book-open" : "lucide-file-text", size: 15, stroke: 2)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: file.name).font(.body13Medium).lineLimit(1).truncationMode(.middle)
                     Text(verbatim: file.who).font(.small).foregroundStyle(selected ? Theme.accentText : Theme.textSecondary).lineLimit(1)
@@ -79,8 +80,9 @@ private struct FileRow: View {
             .padding(.horizontal, 10)
             .frame(height: 46)
             .background(
-                RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(selected ? Theme.chip : hovering ? Theme.hover : .clear)
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Theme.chip : hovering ? Theme.hover : .clear)
             )
+            .focusRing(radius: 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -94,6 +96,7 @@ private struct InstructionDetail: View {
     @ObservedObject var store: AppStore
     let file: InstructionFile
     @State private var newSection: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hasAgents: Bool { store.instructionFiles.contains { $0.kind == .agents } }
 
@@ -162,6 +165,7 @@ private struct InstructionDetail: View {
 
     private var missing: some View {
         VStack(spacing: 8) {
+            Icon("lucide-file-text", size: 24).foregroundStyle(Theme.textTertiary).padding(.bottom, 6)
             Text(verbatim: "No \(file.name) yet").font(.sectionTitle)
             Text(verbatim: file.kind == .personal
                 ? "Notes only you need in this project. Loadout keeps the file out of git."
@@ -197,7 +201,7 @@ private struct InstructionDetail: View {
         } else if file.kind != .agents && file.document.isFaithful {
             Button {
                 newSection = "## "
-                DispatchQueue.main.async { withAnimation(Motion.reveal) { scroller.scrollTo("adder", anchor: .bottom) } }
+                DispatchQueue.main.async { withAnimation(reduceMotion ? nil : Motion.reveal) { scroller.scrollTo("adder", anchor: .bottom) } }
             } label: {
                 HStack(spacing: 6) {
                     Icon("lucide-plus", size: 14)
@@ -255,7 +259,7 @@ private struct SectionCard: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 46)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hovering && draft == nil ? Theme.hover : .clear))
+            .background(Rectangle().fill(hovering && draft == nil ? Theme.hover : .clear))
             .onHover { hovering = $0 }
             if let draft { editor(draft) }
         }

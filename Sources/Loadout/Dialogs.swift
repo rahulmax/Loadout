@@ -15,7 +15,8 @@ struct DialogView: View {
                 .frame(width: width)
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.floating)
-                        .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+                        .shadow(color: Theme.lift, radius: 1, y: 1)
+                        .shadow(color: .black.opacity(0.3), radius: 24, y: 12)
                 )
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.borderStrong, lineWidth: 1))
                 .accessibilityAddTraits(.isModal)
@@ -91,11 +92,7 @@ private struct DialogField: View {
             .focused($focused)
             .padding(.horizontal, 10)
             .frame(height: 34)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.sunken))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(focused ? Theme.focus : Theme.borderStrong, lineWidth: focused ? 2 : 1)
-            )
+            .well(focused: focused)
             .accessibilityLabel(label)
             .onAppear { focused = true }
     }
@@ -106,6 +103,7 @@ private struct ChoiceBox: View {
     var detail: String?
     let selected: Bool
     let pick: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         Button(action: pick) {
@@ -119,11 +117,13 @@ private struct ChoiceBox: View {
             }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, minHeight: detail == nil ? 36 : 50, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(selected ? Theme.chip : .clear))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(selected ? Theme.focus : Theme.borderStrong, lineWidth: 1))
+            // Raised like a button: it's pressed to choose, not typed into.
+            .raisedSurface(selected ? Theme.chip : hovering ? Theme.hover : Theme.raised, radius: 8, line: selected ? Theme.accentLine : Theme.borderStrong)
+            .focusRing(radius: 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -207,7 +207,7 @@ private struct WaitingDialog: View {
                 Spacer(minLength: 0)
             }
             .padding(12)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.sunken))
+            .well(radius: 9, line: Theme.border)
             HStack(spacing: 8) {
                 Spacer()
                 Button("Cancel") { store.cancelSignIn() }.buttonStyle(PushButtonStyle()).keyboardShortcut(.cancelAction)
@@ -413,7 +413,7 @@ private struct ToolChecklist: View {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(on ? Theme.accent : .clear)
                     .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(on ? Theme.accent : Theme.textTertiary, lineWidth: 1.5))
-                    .overlay { if on { Icon("lucide-check", size: 12).foregroundStyle(.white) } }
+                    .overlay { if on { Icon("lucide-check", size: 12, stroke: 2).foregroundStyle(.white) } }
                     .frame(width: 16, height: 16)
                 Icon(entry.icon, size: 14)
                 Text(verbatim: entry.name).font(.body13).lineLimit(1)
@@ -422,7 +422,8 @@ private struct ToolChecklist: View {
             .foregroundStyle(on ? Theme.text : Theme.textSecondary)
             .padding(.horizontal, 8)
             .frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(on ? Theme.rowOn : .clear))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(on ? Theme.rowOn : .clear))
+            .focusRing(radius: 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
