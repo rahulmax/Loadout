@@ -41,7 +41,7 @@ enum Theme {
 
     // On the frosted sidebar. The tint is as thin as it can be with text still
     // readable over a white window and a black one; tests hold it to that.
-    static let glassTint = Color(nsColor: dynamic { NSColor(srgbRed: $0 ? 0.06 : 0.97, green: $0 ? 0.07 : 0.975, blue: $0 ? 0.075 : 0.98, alpha: 0.5) })
+    static let glassTint = Color(nsColor: dynamic { NSColor(srgbRed: $0 ? 0.06 : 0.97, green: $0 ? 0.07 : 0.975, blue: $0 ? 0.075 : 0.98, alpha: $0 ? 0.55 : 0.5) })
     static let glassBand = Color(nsColor: dynamic { NSColor(white: 0, alpha: $0 ? 0.26 : 0.05) })
     static let glassHover = overlay(0.07, 0.06)
     static let glassSelected = overlay(0.14, 0.11)
