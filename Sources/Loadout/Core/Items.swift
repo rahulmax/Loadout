@@ -211,9 +211,13 @@ extension SkillOverride {
 }
 
 extension Inventory {
-    /// The number by a project's name: Claude plugins, MCPs and skills that load.
-    var onCount: Int {
-        (items[.claude] ?? []).filter(\.on).count + skills.filter { $0.state.loads }.count
+    /// Claude plugins, MCPs and skills that load. A skill that's both in the project and in
+    /// the user's own folder is one thing.
+    var onCount: Int { loadedIDs.count }
+
+    /// The same things, as row ids.
+    var loadedIDs: Set<String> {
+        Set((items[.claude] ?? []).filter(\.on).map(\.id)).union(skills.filter { $0.state.loads }.map { "skill.\($0.key)" })
     }
 
     /// Everything that's on, as row ids.

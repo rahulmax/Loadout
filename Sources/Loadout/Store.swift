@@ -80,7 +80,40 @@ enum StartWith: Hashable {
 struct SidebarGroup: Identifiable {
     var id: String { client?.id ?? "none" }
     let client: Client?
+    /// Most recently used first.
     let projects: [KnownProject]
+
+    static let shortList = 10
+
+    init(client: Client?, projects: [KnownProject]) {
+        self.client = client
+        self.projects = projects.sorted { a, b in
+            let (first, second) = (a.lastUsed ?? .distantPast, b.lastUsed ?? .distantPast)
+            return first == second ? a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending : first > second
+        }
+    }
+
+    /// The rows to list. The project you're in is always one of them.
+    func shown(open: Bool, all: Bool, selected: String?) -> [KnownProject] {
+        if open && all { return projects }
+        let first = open ? projects.prefix(Self.shortList) : []
+        return first + projects.dropFirst(first.count).filter { $0.path == selected }
+    }
+}
+
+/// What's on in a project.
+struct ProjectCount: Equatable {
+    let total: Int
+    /// What Global doesn't already turn on, as row ids.
+    let own: Set<String>
+
+    init(_ inventory: Inventory, global: Set<String>) {
+        total = inventory.onCount
+        own = inventory.loadedIDs.subtracting(global)
+    }
+
+    /// How many it has beyond Global and its client's usual tools.
+    func added(to client: Client?) -> Int { own.subtracting(client?.usual ?? []).count }
 }
 
 struct MenuBarInfo: Equatable {
@@ -119,8 +152,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var allFolders: [String] = []
     /// Folders Claude Code was used in over the last 30 days, projects or not.
     @Published private(set) var recentFolders: [String] = []
-    /// How many things are on, per project.
-    @Published private(set) var counts: [String: Int] = [:]
+    @Published private(set) var counts: [String: ProjectCount] = [:]
     @Published private(set) var globalCount = 0
     @Published private(set) var menuBar = MenuBarInfo()
     /// True for two seconds after a change, so the menu bar can point it out.
@@ -260,10 +292,9 @@ final class AppStore: ObservableObject {
                 inventory = try loader.load(scope: scope, counts: false)
             }
             let global = page == .global ? inventory : try loader.load(scope: .allProjects, counts: false)
-            globalOn = Set((global.items[.claude] ?? []).filter(\.on).map(\.id))
-                .union(global.skills.filter { $0.state.loads }.map { "skill.\($0.key)" })
+            globalOn = global.loadedIDs
             globalCount = global.onCount
-            if let path = scope.projectPath { counts[path] = inventory.onCount }
+            if let path = scope.projectPath { counts[path] = ProjectCount(inventory, global: globalOn) }
             lastError = damage
         } catch {
             lastError = "Could not read settings: \(error.localizedDescription)"
@@ -275,7 +306,7 @@ final class AppStore: ObservableObject {
     }
 
     /// A snapshot run opens a store per picture, and nothing changes between them.
-    private static var snapshotCounts: [String: Int] = [:]
+    private static var snapshotCounts: [String: ProjectCount] = [:]
 
     /// The list touches every folder in the tools' history, any of which can be slow or
     /// protected, so it never runs on the main thread. Snapshots stay synchronous.
@@ -284,7 +315,7 @@ final class AppStore: ObservableObject {
             applyCatalog(ProjectCatalog.load(paths, state: engine.state))
             let loader = InventoryLoader(paths: paths, state: engine.state)
             for project in groups.flatMap(\.projects) where counts[project.path] == nil && Self.snapshotCounts[project.path] == nil {
-                Self.snapshotCounts[project.path] = (try? loader.load(scope: .project(project.path), counts: false))?.onCount
+                Self.snapshotCounts[project.path] = (try? loader.load(scope: .project(project.path), counts: false)).map { ProjectCount($0, global: globalOn) }
             }
             counts.merge(Self.snapshotCounts) { own, _ in own }
             return
@@ -333,11 +364,12 @@ final class AppStore: ObservableObject {
         countTask?.cancel()
         let loader = InventoryLoader(paths: paths, state: engine.state)
         let wanted = groups.flatMap(\.projects).map(\.path)
+        let global = globalOn
         countTask = Task.detached(priority: .utility) {
-            var result: [String: Int] = [:]
+            var result: [String: ProjectCount] = [:]
             for path in wanted {
                 if Task.isCancelled { return }
-                result[path] = (try? loader.load(scope: .project(path), counts: false))?.onCount
+                result[path] = (try? loader.load(scope: .project(path), counts: false)).map { ProjectCount($0, global: global) }
             }
             let done = result
             await MainActor.run { if !Task.isCancelled { self.counts.merge(done) { _, new in new } } }
@@ -367,10 +399,7 @@ final class AppStore: ObservableObject {
                     && (isRecent(project) || engine.state.extraProjects.contains(project.path)))
         }
         if !rest.isEmpty { result.append(SidebarGroup(client: nil, projects: rest)) }
-        // By name, so picking a project never moves it.
-        return result.map { group in
-            SidebarGroup(client: group.client, projects: group.projects.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
-        }
+        return result
     }
 
     // MARK: The list
@@ -415,8 +444,7 @@ final class AppStore: ObservableObject {
 
     /// How many of the rows that are on here are on in every project.
     var globalOnHere: Int {
-        (inventory.items[.claude] ?? []).filter { $0.on && globalOn.contains($0.id) }.count
-            + inventory.skills.filter { $0.state.loads && globalOn.contains("skill.\($0.key)") }.count
+        inventory.loadedIDs.intersection(globalOn).count
     }
 
     var dormantCount: Int { (inventory.items[tool] ?? []).filter { $0.dormant && !$0.on }.count }

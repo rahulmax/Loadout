@@ -407,6 +407,8 @@ private struct Sidebar: View {
     @ObservedObject var ports: PortsStore
     /// Group ids, one per line. Only how the list looks, so it stays out of state.json.
     @AppStorage("collapsedGroups") private var collapsed = ""
+    /// Groups listing every project. Not kept: the short list is the point.
+    @State private var full: Set<String> = []
 
     private var closed: Set<String> { Set(collapsed.split(separator: "\n").map(String.init)) }
 
@@ -423,7 +425,7 @@ private struct Sidebar: View {
             .background { if store.pinned { WindowDragArea() } }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    SidebarRow(title: "Global", icon: "lucide-globe", count: store.globalCount, strong: true, selected: store.page == .global) {
+                    SidebarRow(title: "Global", icon: "lucide-globe", badge: "\(store.globalCount)", badgeLabel: "\(store.globalCount) on", strong: true, selected: store.page == .global) {
                         store.open(.global)
                     }
                     .padding(.horizontal, SidebarGrid.margin)
@@ -446,8 +448,8 @@ private struct Sidebar: View {
     @ViewBuilder private func section(_ group: SidebarGroup) -> some View {
         let id = group.client?.id ?? "none"
         let open = !closed.contains(id)
-        // A closed group still shows the project you're in.
-        let shown = open ? group.projects : group.projects.filter { store.page == .project($0.path) }
+        let all = full.contains(id)
+        let shown = group.shown(open: open, all: all, selected: store.scope.projectPath)
         SidebarBand(
             title: group.client?.name ?? (store.state.clients.isEmpty ? "Projects" : "No client"),
             count: group.projects.count, open: open, selected: group.client.map { store.page == .client($0.id) } ?? false,
@@ -462,18 +464,28 @@ private struct Sidebar: View {
             }
         }
         if !shown.isEmpty {
-            VStack(spacing: 1) { ForEach(shown) { projectRow($0) } }
+            VStack(spacing: 1) {
+                ForEach(shown) { projectRow($0, group.client) }
+                if open && (all ? group.projects.count > SidebarGroup.shortList : shown.count < group.projects.count) {
+                    SidebarRow(title: all ? "Show fewer" : "Show all \(group.projects.count)", icon: "lucide-chevron-down", flipped: all, child: true) {
+                        if all { full.remove(id) } else { full.insert(id) }
+                    }
+                }
+            }
                 .padding(.horizontal, SidebarGrid.margin)
                 .padding(.vertical, 6)
         }
     }
 
-    private func projectRow(_ project: KnownProject) -> some View {
-        SidebarRow(
-            title: project.name, icon: "lucide-folder", count: store.counts[project.path],
+    private func projectRow(_ project: KnownProject, _ client: Client?) -> some View {
+        let added = store.counts[project.path]?.added(to: client) ?? 0
+        let base = client.map { $0.usual.isEmpty ? "Global" : "Global and \($0.name)" } ?? "Global"
+        return SidebarRow(
+            title: project.name, icon: "lucide-folder",
+            badge: added > 0 ? "+\(added)" : nil, badgeLabel: "\(added) more than \(base)",
             selected: store.page == .project(project.path), child: true
         ) { store.open(.project(project.path)) }
-        .help(project.displayPath)
+        .help(added > 0 ? "\(project.displayPath)\n\(added) on here, on top of \(base)" : project.displayPath)
         .contextMenu {
             Menu("Client") {
                 ForEach(store.state.clients) { client in
@@ -558,7 +570,10 @@ private struct SidebarBand: View {
 struct SidebarRow: View {
     let title: String
     let icon: String
-    var count: Int?
+    var badge: String?
+    var badgeLabel = ""
+    /// Turns the icon upside down.
+    var flipped = false
     var strong = false
     var selected = false
     /// Belongs to the heading above it.
@@ -569,13 +584,13 @@ struct SidebarRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: SidebarGrid.gap) {
-                Icon(icon, size: SidebarGrid.icon).foregroundStyle(selected || strong ? Theme.text : Theme.textSecondary)
+                Icon(icon, size: SidebarGrid.icon).rotationEffect(.degrees(flipped ? 180 : 0)).foregroundStyle(selected || strong ? Theme.text : Theme.textSecondary)
                 Text(verbatim: title).font(strong || selected ? .body13Medium : .body13).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                if let count {
-                    Text(verbatim: "\(count)").font(.small).monospacedDigit()
+                if let badge {
+                    Text(verbatim: badge).font(.small).monospacedDigit()
                         .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
-                        .accessibilityLabel("\(count) on")
+                        .accessibilityLabel(badgeLabel)
                 }
             }
             .foregroundStyle(selected || strong ? Theme.text : Theme.textSecondary)

@@ -458,3 +458,77 @@ final class ReloadTests: XCTestCase {
         XCTAssertEqual(try f.inventory(.allProjects).items[.claude], [])
     }
 }
+
+final class SidebarTests: XCTestCase {
+    private func project(_ name: String, daysAgo: Double?) -> KnownProject {
+        KnownProject(path: "/p/\(name)", lastUsed: daysAgo.map { Date(timeIntervalSinceReferenceDate: 1_000_000 - $0 * 86_400) })
+    }
+
+    func testListsTheTenMostRecentProjects() {
+        let dated = (1...12).map { project("p\($0)", daysAgo: Double($0)) }
+        let group = SidebarGroup(client: nil, projects: [project("b", daysAgo: nil), project("a", daysAgo: nil)] + dated.reversed())
+        XCTAssertEqual(group.projects.map(\.name), dated.map(\.name) + ["a", "b"])
+
+        let short = Array(dated.prefix(10))
+        XCTAssertEqual(group.shown(open: true, all: false, selected: nil), short)
+        XCTAssertEqual(group.shown(open: true, all: false, selected: "/p/p3"), short)
+        XCTAssertEqual(group.shown(open: true, all: false, selected: "/p/a").map(\.name), short.map(\.name) + ["a"])
+        XCTAssertEqual(group.shown(open: true, all: true, selected: nil).count, 14)
+        XCTAssertEqual(group.shown(open: false, all: true, selected: "/p/a").map(\.name), ["a"])
+        XCTAssertTrue(group.shown(open: false, all: false, selected: nil).isEmpty)
+    }
+
+    func testCountsOnlyWhatGlobalAndTheClientDoNotTurnOn() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, ["mcpServers": [
+            "one": ["command": "one"], "two": ["command": "two"], "three": ["command": "three"],
+        ]])
+        try f.writeJSON(f.paths.claudeSettings, ["allowedMcpServers": []])
+        let scope = Scope.project(f.project)
+        func count() throws -> ProjectCount {
+            ProjectCount(try f.inventory(scope), global: try f.inventory(.allProjects).loadedIDs)
+        }
+        func row(_ name: String) throws -> ToolItem {
+            let items = try f.inventory(.allProjects).items[.claude] ?? []
+            return try XCTUnwrap(items.first { $0.controls.contains { $0.liveNames.contains(name) } || $0.name.lowercased() == name }, "No \(name) in \(items.map(\.name))")
+        }
+        let before = try count()
+        XCTAssertEqual(before.added(to: nil), 0)
+
+        try f.engine.setItem(try row("one"), on: true, scope: .allProjects)
+        try f.engine.turnOn([try row("two").id, try row("three").id], project: f.project)
+        let after = try count()
+        XCTAssertEqual(after.total, before.total + 3)
+        XCTAssertEqual(after.added(to: nil), 2)
+        var client = Client(name: "DBiz")
+        client.usual = [try row("two").id]
+        XCTAssertEqual(after.added(to: client), 1)
+    }
+
+    func testASkillInBothFoldersCountsOnce() throws {
+        let f = try Fixture()
+        let before = try f.inventory(.project(f.project)).onCount
+        for folder in [f.paths.userSkills, f.paths.projectSkills(f.project)] {
+            let skill = folder.appendingPathComponent("twice")
+            try FileManager.default.createDirectory(at: skill, withIntermediateDirectories: true)
+            try Data("---\nname: twice\ndescription: Same skill\n---\n".utf8).write(to: skill.appendingPathComponent("SKILL.md"))
+        }
+        let here = try f.inventory(.project(f.project))
+        XCTAssertEqual(here.onCount, before + 1)
+        XCTAssertEqual(ProjectCount(here, global: try f.inventory(.allProjects).loadedIDs).added(to: nil), 0)
+    }
+
+    func testAMessageInAnOpenSessionCountsAsUse() throws {
+        let f = try Fixture()
+        let folder = f.paths.claudeSessions.appendingPathComponent("-p-app")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let session = folder.appendingPathComponent("a.jsonl")
+        try Data().write(to: session)
+        let (started, written) = (Date(timeIntervalSince1970: 1_000_000), Date(timeIntervalSince1970: 2_000_000))
+        try FileManager.default.setAttributes([.modificationDate: written], ofItemAtPath: session.path)
+        try FileManager.default.setAttributes([.modificationDate: started], ofItemAtPath: folder.path)
+        XCTAssertEqual(f.paths.lastUsed("/p/app"), started)
+        XCTAssertEqual(f.paths.lastActive("/p/app"), written)
+        XCTAssertNil(f.paths.lastActive("/p/none"))
+    }
+}

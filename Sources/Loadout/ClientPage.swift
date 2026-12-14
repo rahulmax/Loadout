@@ -188,7 +188,7 @@ struct ClientPage: View {
                                 Spacer(minLength: 0)
                             }
                             .frame(width: 210)
-                            Text(verbatim: store.counts[project.path].map { "\($0) on" } ?? "…")
+                            Text(verbatim: store.counts[project.path].map { "\($0.total) on" } ?? "…")
                                 .frame(width: 210, alignment: .leading)
                             Text(verbatim: difference(project, client)).foregroundStyle(Theme.textSecondary).lineLimit(1)
                             Spacer(minLength: 8)

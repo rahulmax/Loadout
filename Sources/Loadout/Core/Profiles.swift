@@ -45,11 +45,25 @@ extension Paths {
     /// Claude Code keeps sessions in a folder named after the path, with everything
     /// but letters and digits turned into dashes. Its last change is the last use.
     func lastUsed(_ project: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: sessions(project).path))?[.modificationDate] as? Date
+    }
+
+    /// The folder only changes when a session starts. Its files change with every message,
+    /// so this is the date to sort by.
+    func lastActive(_ project: String) -> Date? {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: sessions(project), includingPropertiesForKeys: [.contentModificationDateKey]
+        )) ?? []
+        let written = files.filter { $0.pathExtension == "jsonl" }
+            .compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        return (written + [lastUsed(project)].compactMap { $0 }).max()
+    }
+
+    private func sessions(_ project: String) -> URL {
         let encoded = String(project.unicodeScalars.map { scalar -> Character in
             CharacterSet.alphanumerics.contains(scalar) && scalar.isASCII ? Character(scalar) : "-"
         })
-        let url = claudeSessions.appendingPathComponent(encoded)
-        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        return claudeSessions.appendingPathComponent(encoded)
     }
 }
 

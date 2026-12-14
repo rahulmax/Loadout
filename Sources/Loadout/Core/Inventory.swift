@@ -155,11 +155,15 @@ enum ProjectCatalog {
                 || (shown.contains(.codex) && trustedInCodex.contains(path))
                 || (!protected.contains { path.hasPrefix($0) }
                     && markers.contains { fm.fileExists(atPath: (path as NSString).appendingPathComponent($0)) })
-            let lastUsed = profiles.compactMap { $0.lastUsed(path) }.max()
+            let lastUsed = profiles.compactMap { $0.lastActive(path) }.max()
             result.append(KnownProject(path: path, lastUsed: lastUsed, isProject: isProject))
         }
         let sorted = result.sorted {
             switch ($0.lastUsed, $1.lastUsed) {
+            // Two spellings of one folder share a date. The one with a client stays.
+            case let (a?, b?) where a == b:
+                let (first, second) = (state.projectClients[$0.path] != nil, state.projectClients[$1.path] != nil)
+                return first == second ? $0.path < $1.path : first
             case let (a?, b?): return a > b
             case (_?, nil): return true
             case (nil, _?): return false
