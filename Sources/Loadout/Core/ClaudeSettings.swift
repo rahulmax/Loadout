@@ -114,6 +114,7 @@ struct SettingField: Identifiable {
 
         .init(key: "autoMemoryEnabled", group: .context, title: "Auto memory", detail: "Claude keeps its own notes on each project.", control: .toggle(), standard: .bool(true)),
         .init(key: "autoCompactEnabled", group: .context, title: "Compact automatically", detail: "Sums up a long conversation before it fills up.", control: .toggle(), standard: .bool(true)),
+        .init(key: "autoCompactWindow", group: .context, title: "Compact at", detail: "Empty follows the model.", control: .number(100_000...1_000_000, unit: "tokens")),
         .init(key: "includeGitInstructions", group: .context, title: "Git instructions", detail: "Built-in commit and PR steps, and the repo’s status.", control: .toggle(), standard: .bool(true)),
         .init(key: "disableBundledSkills", group: .context, title: "Built-in skills", detail: "The skills that come with Claude Code.", control: .toggle(inverted: true), standard: .bool(false)),
         .init(key: "fileCheckpointingEnabled", group: .context, title: "Rewind files", detail: "Keeps copies so /rewind can put files back.", control: .toggle(), standard: .bool(true)),

@@ -176,8 +176,10 @@ private struct SettingRow: View {
             ) { store.set(field, to: $0) }
         case .number(let range, let unit):
             HStack(spacing: 6) {
-                CommitField(label: field.title, value: number, width: 58) { text in
-                    guard let number = Int(text.trimmingCharacters(in: .whitespaces)) else { return }
+                CommitField(label: field.title, value: number, width: 74) { text in
+                    let digits = text.filter(\.isNumber)
+                    if digits.isEmpty { return store.set(field, to: nil) }
+                    guard let number = Int(digits) else { return }
                     store.set(field, to: .number(min(max(number, range.lowerBound), range.upperBound)))
                 }
                 Text(verbatim: unit).font(.body13).foregroundStyle(Theme.textSecondary)

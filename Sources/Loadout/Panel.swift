@@ -20,8 +20,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var observers: [Any] = []
 
     private static let size = NSSize(width: 1320, height: 1024)
-    /// Narrower than this, three columns no longer fit.
-    private static let smallest = NSSize(width: 1040, height: 520)
     private var openedAt = Date.distantPast
 
     init(store: AppStore, ports: PortsStore) {
@@ -76,7 +74,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func pinChanged() {
         panel.isMovable = store.pinned
         panel.styleMask = store.pinned ? [.borderless, .nonactivatingPanel, .resizable] : [.borderless, .nonactivatingPanel]
-        panel.contentMinSize = store.pinned ? Self.smallest : .zero
         item.button?.highlight(panel.isVisible && !store.pinned)
     }
 

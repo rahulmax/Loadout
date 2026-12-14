@@ -18,14 +18,16 @@ Loadout shows each service as one row, and each row can be set as the default or
 
 The menu bar shows a project and how much it loads, like **Synacor 14**: the plugins, MCPs and connectors, and skills that are on there. It follows the project of the Claude session used last, then the project open in Loadout, then Global.
 
-Clicking it opens one wide panel. The sidebar sets what every switch changes: **Global**, a client, or a project. The page lists **Plugins**, **MCPs and connectors** and **Skills** together, three across, with one search (⌘F, arrows, Space) and an **All / On / Off** filter. Codex, Antigravity and Cursor have their own tabs when they're installed. The panel closes when you click away, but stays open behind the folder picker and while you sign in.
+Clicking it opens one wide panel. The sidebar sets what every switch changes: **Global**, a client, or a project. The page lists **Plugins**, **MCPs and connectors** and **Skills** together, three across, with one search (⌘F, arrows, Space) and an **All / On / Off** filter. Codex, Antigravity and Cursor have their own tabs when they're installed. The panel closes when you click away, but stays open behind the folder picker and while you sign in. The **pin** (⌘P) keeps it open over other apps, and lets you drag it by its top bar and resize it.
 
 - **MCPs.** One row per service, however many copies it has: a plugin's server, your own entry, a claude.ai connector. A service with several logins has a chip naming the one in use.
 - **Skills.** **Auto** (the agent can pick it), **Manual** (only when you type `/name`), **Off**. **Name only** is on right-click. A skill that sets `disable-model-invocation` can't be Auto. Plugin skills follow their plugin.
 - **Clients.** A client holds the logins its projects share and the tools a new project starts with. A project can still pick its own. A client doesn't choose the Claude login, so claude.ai connectors follow whichever login a project was last opened with.
 - **Logins.** Adding one creates another entry for the service, like `figma-dbiz`, and signs in through the browser. In a project, Loadout allows the service and blocks the entries that aren't picked, so only one account connects.
 - **Turn almost everything off…** (in the **…** menu) empties the global set except what you tick. Folders used in the last 30 days keep exactly what they have, and everything else starts nearly empty. **Put back what was on before…** undoes it later.
-- **Open sessions.** With the add-on set up, changes reach open Claude sessions by themselves a moment after the last switch, and the footer says how many reloaded. Only sessions a change affects are touched.
+- **Settings.** The second tab on Global and on a project: model, permissions, context, terminal, notifications, environment. Each row shows its value, which file it comes from, and a way back. A project has two files, **Only me** (`settings.local.json`) and **Shared** (`settings.json`). Anything without a control stays as it is, and **Edit as text** opens the whole file with a JSON check.
+- **CLAUDE.md.** The third tab lists every instruction file Claude loads there, with rules and `CLAUDE.local.md`, one card per section. The switch hides a section from Claude and leaves its text in the file. Open a card to edit it.
+- **Open sessions.** With the add-on, which Loadout sets up the first time it runs, changes reach open Claude sessions by themselves a moment after the last switch, and the footer says how many reloaded. Only sessions a change affects are touched.
 - **Ports.** The sidebar lists local dev servers (detection ported from [port-whisperer](https://github.com/LarsenCundric/port-whisperer)) with a health dot from a live HTTP/TCP probe. Click one to open, restart or stop it. Restart relaunches the same command in the same folder, detached so it survives Loadout quitting.
 
 The sidebar shows folders with a config file for a tool: `.claude`, `CLAUDE.md` or `.mcp.json` for Claude, `.codex`, `AGENTS.md` or trust in Codex, `.agents` or `GEMINI.md` for Antigravity, `.cursor` or `.cursorrules` for Cursor. **Add project** adds any other folder for good. Desktop, Documents and Downloads aren't looked inside, since that can bring up a macOS permission prompt.
@@ -57,7 +59,8 @@ Single executable wrapped into a `.app` bundle with `LSUIElement=true`. SwiftUI 
 - `Sources/Loadout/App.swift` — entry point, debug snapshots
 - `Sources/Loadout/Panel.swift` — menu bar item, the panel, when it opens and closes
 - `Sources/Loadout/MainView.swift` — top bar, sidebar, footer, popups
-- `Sources/Loadout/ToolsPage.swift`, `ClientPage.swift`, `Dialogs.swift` — the pages and dialogs
+- `Sources/Loadout/ToolsPage.swift`, `SettingsPage.swift`, `InstructionsPage.swift`, `ClientPage.swift`, `Dialogs.swift` — the pages and dialogs
+- `Sources/Loadout/CodeEditor.swift` — plain text editing, without the Mac's curly quotes
 - `Sources/Loadout/Theme.swift` — colors, type and shared controls
 - `Sources/Loadout/Store.swift` — what the panel shows; runs each action as one undoable step
 - `Sources/Loadout/SessionReloader.swift` — sends changes to open sessions
@@ -67,6 +70,7 @@ Single executable wrapped into a `.app` bundle with `LSUIElement=true`. SwiftUI 
 - `Sources/Loadout/Core/Logins.swift`, `Profiles.swift` — clients, sign-in, other Claude login folders
 - `Sources/Loadout/Core/Inventory.swift` — reads every tool's config
 - `Sources/Loadout/Core/Engine.swift`, `GlobalOff.swift` — every write, per scope and per tool
+- `Sources/Loadout/Core/ClaudeSettings.swift`, `Instructions.swift` — Claude's settings files and instruction files
 - `Sources/Loadout/Core/Reload.swift` — the add-on and the files it reads
 - `Sources/Loadout/Core/ConfigIO.swift` — atomic writes, undo, `.git/info/exclude`
 - `Sources/Loadout/Core/TOML.swift` — line-based editor that keeps comments and formatting
@@ -89,9 +93,11 @@ Generated project files go in `.git/info/exclude`, unless the repo already track
 
 **Reads:** `~/.claude/plugins/installed_plugins.json` and each plugin's `.mcp.json` and skills; `~/.claude/settings.json`; `~/.claude.json`; each project's `.claude/settings.json`, `settings.local.json`, `.mcp.json`, `.claude/skills`; the Codex, Antigravity and Cursor configs above. Connectors come from `claude --setting-sources project,local mcp list`, run from a folder Loadout owns, so the user lists can't hide any. Ports uses `lsof`, `ps` and a per-port probe.
 
-**Open sessions.** Claude Code connects a newly allowed MCP and picks up skill changes by itself. It needs `/reload-plugins` for plugins, and `/mcp disable` to drop an MCP that's already connected. The add-on is a small Claude Code plugin, `loadout-reload@loadout`, that runs those two commands when Loadout leaves a request in `~/Library/Application Support/Loadout/reload`, and nothing else. It's only installed when you press **Set up**. `/mcp disable` also records the server for the project, so Loadout clears that record afterwards.
+**Open sessions.** Claude Code connects a newly allowed MCP and picks up skill changes by itself. It needs `/reload-plugins` for plugins, and `/mcp disable` to drop an MCP that's already connected. The add-on is a small Claude Code plugin, `loadout-reload@loadout`, that runs those two commands when Loadout leaves a request in `~/Library/Application Support/Loadout/reload`, and nothing else. It's installed at the first launch, once: taking it out, in the **…** menu or in Claude Code, is final, and so is a **Not now** from an older version. `/mcp disable` also records the server for the project, so Loadout clears that record afterwards.
 
 **Other Claude logins.** Folders like `~/.claude-work` are read too, if their `settings.json` is a link to the one in `~/.claude`. Each keeps its own servers, sign-ins and project history.
+
+**Settings and CLAUDE.md.** The fields, choices and defaults in `SettingField.all` come from Claude Code's settings reference, so a new setting is one line there. Values resolve user, then shared, then personal, and a value a project file may not set is skipped. A section that's off is wrapped in `<!-- loadout:off` … `-->`, because Claude Code drops block comments, and imports inside them, before Claude sees the file (checked on 2.1.346, in all five places an instruction file can be). The marker has to start its line. A section with `-->` in it can't be turned off. `AGENTS.md` has no switches, since other tools read it as it is.
 
 ## Claude Code rules worth knowing
 
@@ -133,6 +139,7 @@ Requires macOS 14+.
 
 - **Not notarized.** Releases are ad-hoc signed, so macOS blocks the first launch. Use **Open Anyway** in System Settings → Privacy & Security, or run `xattr -d com.apple.quarantine /Applications/Loadout.app`.
 - **Skills synced from claude.ai** (`anthropic-skills:…`) aren't listed. Plugins synced from there are.
+- **CLAUDE.md changes reach new sessions.** An open one reads the file again after `/compact`.
 - **A reload waits for a busy session.** It gets to it when it's done.
 - **Cursor is read only.** It keeps MCP on/off in its own app state. It still gets skills through `.agents/skills`.
 - **Antigravity has no working per-project off.** `disabled: true` in a workspace file didn't stop the server when tested, so off removes the entry and Loadout remembers it. A server in the global file stays on in every project until it's off in Global.

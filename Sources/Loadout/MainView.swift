@@ -46,6 +46,9 @@ struct MainView: View {
             Hairline()
             Footer(store: store)
         }
+        // Three columns don't fit in less. The window takes its smallest size from this, and
+        // only a pinned one can be resized: the other fits itself to the screen.
+        .frame(minWidth: store.pinned ? 1040 : nil, minHeight: store.pinned ? 520 : nil)
         .background(Theme.panel)
         .disabled(store.dialog != nil)
         .accessibilityHidden(store.dialog != nil)
