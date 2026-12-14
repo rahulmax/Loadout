@@ -4,6 +4,7 @@ import AppKit
 /// Plugins, MCPs and skills on one screen, three across.
 struct ToolsPage: View {
     @ObservedObject var store: AppStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 3)
     private var isClaude: Bool { store.tool == .claude }
@@ -13,7 +14,7 @@ struct ToolsPage: View {
             head.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
             ScrollViewReader { scroller in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 28) {
                         if !store.isSearching { banners }
                         section("Plugins", icon: "lucide-puzzle", items: store.items(.plugin))
                         section(isClaude ? "MCPs and connectors" : "MCPs", icon: "lucide-plug", items: store.items(.mcp))
@@ -22,10 +23,11 @@ struct ToolsPage: View {
                         if isEmpty { nothingHere }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
                 }
                 .onChange(of: store.cursor) { _, id in
-                    if let id { withAnimation(Motion.reveal) { scroller.scrollTo(id) } }
+                    if let id { withAnimation(reduceMotion ? nil : Motion.reveal) { scroller.scrollTo(id) } }
                 }
             }
         }
@@ -111,8 +113,8 @@ struct ToolsPage: View {
         let all = (store.inventory.items[store.tool] ?? []).filter { $0.kind == kind && (!$0.dormant || $0.on || store.showDormant) }
         let hidden = kind == .mcp && !store.isSearching && store.filter != .on ? store.dormantCount : 0
         if !items.isEmpty || hidden > 0 {
-            VStack(alignment: .leading, spacing: 6) {
-                SectionHead(icon: icon, title: title, detail: count(all.filter(\.on).count, items.count, all.count)) {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHead(icon: icon, title: title, detail: count(all.filter(\.on).count, items.count, all.count), tiles: true) {
                     if hidden > 0 {
                         Button(store.showDormant ? "Hide the ones never signed in" : "Show \(hidden) never signed in") {
                             store.showDormant.toggle()
@@ -134,8 +136,8 @@ struct ToolsPage: View {
             let manual = all.filter { $0.state == .userInvocableOnly }.count
             let detail = count(all.filter { $0.state.loads }.count, shown.count, all.count)
                 + (manual > 0 && !store.isSearching ? ", \(manual) manual" : "")
-            VStack(alignment: .leading, spacing: 6) {
-                SectionHead(icon: "lucide-sparkles", title: "Skills", detail: detail) { EmptyView() }
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHead(icon: "lucide-sparkles", title: "Skills", detail: detail, tiles: true) { EmptyView() }
                 LazyVGrid(columns: Self.columns, spacing: 2) {
                     ForEach(shown) { SkillRow(store: store, skill: $0).id("skill.\($0.key)") }
                 }
@@ -148,12 +150,13 @@ struct ToolsPage: View {
         let shared = store.sharesSkills && store.selectedProject != nil
         let auto = store.skills.filter { $0.state == .on }
         if !store.isSearching || (shared && !auto.isEmpty) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 SectionHead(
                     icon: "lucide-sparkles", title: "Skills",
                     detail: shared ? "Same as Claude. Skills set to Auto there load here too."
                         : store.selectedProject == nil ? "Pick a project to share its Claude skills with \(store.tool.label)."
-                        : "\(store.tool.label) doesn’t get your Claude skills here yet."
+                        : "\(store.tool.label) doesn’t get your Claude skills here yet.",
+                    tiles: true
                 ) {
                     if shared {
                         Button("Change in Claude") { store.show(.claude) }.buttonStyle(PushButtonStyle())
@@ -197,6 +200,9 @@ struct ToolsPage: View {
 
     private var nothingHere: some View {
         VStack(spacing: 6) {
+            Icon(store.isSearching ? "lucide-search" : "lucide-blocks", size: 24, stroke: 1.5)
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.bottom, 6)
             Text(store.isSearching ? "Nothing matches" : store.filter == .on ? "Nothing is on" : "Nothing here yet").font(.sectionTitle)
             Text(store.isSearching ? "Try a shorter word, or part of a name." : store.filter == .on ? "Choose All to turn something on." : "Plugins, MCPs and skills show up here once they’re installed.")
                 .font(.body13).foregroundStyle(Theme.textSecondary)
@@ -228,16 +234,19 @@ struct SectionHead<Trailing: View>: View {
     let icon: String
     let title: String
     let detail: String
+    /// Sits over a grid of rows, so the icon lines up with their tiles and the title with their names.
+    var tiles = false
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
-        HStack(spacing: 8) {
-            Icon(icon).foregroundStyle(Theme.textSecondary)
+        HStack(spacing: tiles ? 9 : 8) {
+            Icon(icon, stroke: 2).foregroundStyle(Theme.textSecondary).frame(width: tiles ? 26 : 16)
             Text(verbatim: title).font(.sectionTitle)
             Text(verbatim: detail).font(.body13).foregroundStyle(Theme.textSecondary).lineLimit(1)
             Spacer(minLength: 12)
             trailing
         }
+        .padding(.leading, tiles ? 5 : 0)
         .frame(minHeight: 22)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isHeader)

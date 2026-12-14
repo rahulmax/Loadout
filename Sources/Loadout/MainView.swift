@@ -187,7 +187,8 @@ struct PopupView: View {
         }
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.floating)
-                .shadow(color: .black.opacity(0.3), radius: 16, y: 6)
+                .shadow(color: Theme.lift, radius: 1, y: 1)
+                .shadow(color: .black.opacity(0.22), radius: 16, y: 8)
         )
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.borderStrong, lineWidth: 1))
     }
@@ -224,7 +225,7 @@ private struct SearchField: View {
                 Text(verbatim: "\(store.matchCount) of \(store.totalRows)")
                     .font(.small).monospacedDigit().foregroundStyle(Theme.textSecondary)
                 Button { store.query = "" } label: {
-                    Icon("lucide-x", size: 14).foregroundStyle(Theme.text).frame(width: 22, height: 22).contentShape(Rectangle())
+                    Icon("lucide-x", size: 14).foregroundStyle(Theme.text).frame(width: 22, height: 22).focusRing(radius: 5).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Clear search")
@@ -413,7 +414,7 @@ private struct Sidebar: View {
                 Spacer(minLength: 0)
             }
             .allowsHitTesting(false)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 18)
             .frame(height: 54)
             .background { if store.pinned { WindowDragArea() } }
             ScrollView {
@@ -506,7 +507,8 @@ private struct SidebarBand: View {
                 Icon("lucide-chevron-down", size: 14)
                     .rotationEffect(.degrees(open ? 0 : -90))
                     .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 30, height: 32)
+                    .frame(width: 31, height: 32)
+                    .focusRing(radius: 6)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -521,6 +523,7 @@ private struct SidebarBand: View {
                     }
                 }
                 .frame(height: 32)
+                .focusRing(radius: 6)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -528,14 +531,15 @@ private struct SidebarBand: View {
             Button(action: add) {
                 Icon("lucide-plus", size: 14)
                     .foregroundStyle(hovering ? Theme.text : Theme.textSecondary)
-                    .frame(width: 34, height: 32)
+                    .frame(width: 42, height: 32)
+                    .focusRing(radius: 6)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Add a project\(show == nil ? "" : " to \(title)")")
             .accessibilityLabel("Add a project\(show == nil ? "" : " to \(title)")")
         }
-        .padding(.leading, 4)
+        .padding(.leading, 10)
         .background(Theme.glassBand)
         .background(selected ? Theme.glassSelected : hovering ? Theme.glassHover : .clear)
         .overlay(alignment: .top) { Hairline() }
@@ -572,6 +576,7 @@ struct SidebarRow: View {
                 RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
                     .fill(selected ? Theme.glassSelected : hovering ? Theme.glassHover : .clear)
             )
+            .focusRing()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

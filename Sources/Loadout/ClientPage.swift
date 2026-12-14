@@ -9,7 +9,7 @@ struct ClientPage: View {
     var body: some View {
         if let client = store.selectedClient {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 28) {
                     head(client)
                     if let error = store.discovery == .failed ? "Couldn’t check which logins work. Make sure the claude command runs, then reload." : nil {
                         Banner(title: error) { EmptyView() }
@@ -18,7 +18,9 @@ struct ClientPage: View {
                     usual(client)
                     projects(client)
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 20)
             }
         }
     }
@@ -29,12 +31,11 @@ struct ClientPage: View {
 
     private func head(_ client: Client) -> some View {
         let count = projectList(client).count
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(verbatim: client.name).font(.pageTitle)
-            Text(verbatim: count == 0 ? "No projects yet. Add one and it uses these logins."
-                : "\(count) \(count == 1 ? "project uses" : "projects share") these logins and usual tools.")
-                .font(.body13).foregroundStyle(Theme.textSecondary)
-            Spacer()
+        return PageHead(
+            store: store, title: client.name,
+            summary: count == 0 ? "No projects yet. Add one and it uses these logins."
+                : "\(count) \(count == 1 ? "project uses" : "projects share") these logins and usual tools."
+        ) {
             Button("Edit client") { store.dialog = .client(client.id) }.buttonStyle(PushButtonStyle())
         }
     }
@@ -99,7 +100,7 @@ struct ClientPage: View {
                 .accessibilityLabel("Choose the \(item.name) login for \(client.name)")
         }
         .font(.body13)
-        .padding(.leading, 14)
+        .padding(.leading, 12)
         .padding(.trailing, 8)
         .frame(height: 42)
     }
@@ -134,7 +135,7 @@ struct ClientPage: View {
         let items = (store.inventory.items[.claude] ?? []).filter { client.usual.contains($0.id) }
         let skills = store.inventory.skills.filter { client.usual.contains("skill.\($0.key)") }
         return VStack(alignment: .leading, spacing: 8) {
-            SectionHead(icon: "lucide-package", title: "Usual tools", detail: "New \(client.name) projects start with these. Projects you already have don’t change.") {
+            SectionHead(icon: "lucide-package", title: "Usual tools", detail: "New \(client.name) projects start with these. Projects you already have don’t change.", tiles: true) {
                 Button(client.usual.isEmpty ? "Choose tools" : "Change tools") { store.dialog = .usualTools(client.id) }.buttonStyle(PushButtonStyle())
             }
             if items.isEmpty && skills.isEmpty {
@@ -196,7 +197,7 @@ struct ClientPage: View {
                                 .accessibilityLabel("Open \(project.name)")
                         }
                         .font(.body13)
-                        .padding(.leading, 14)
+                        .padding(.leading, 12)
                         .padding(.trailing, 8)
                         .frame(height: 42)
                         .help(project.displayPath)
