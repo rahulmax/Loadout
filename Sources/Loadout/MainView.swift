@@ -398,6 +398,18 @@ private struct Footer: View {
 
 // MARK: - Sidebar
 
+/// Two left edges for the whole sidebar: icons, then text. A project sits one step in, so
+/// its icon starts where its client's name does.
+enum SidebarGrid {
+    /// From the sidebar's edge to a row's highlight.
+    static let margin: CGFloat = 6
+    /// From the sidebar's edge to the icons on the left and the numbers on the right.
+    static let edge: CGFloat = 12
+    static let icon: CGFloat = 14
+    static let gap: CGFloat = 8
+    static let indent = icon + gap
+}
+
 private struct Sidebar: View {
     @ObservedObject var store: AppStore
     @ObservedObject var ports: PortsStore
@@ -414,7 +426,7 @@ private struct Sidebar: View {
                 Spacer(minLength: 0)
             }
             .allowsHitTesting(false)
-            .padding(.horizontal, 18)
+            .padding(.horizontal, SidebarGrid.edge)
             .frame(height: 54)
             .background { if store.pinned { WindowDragArea() } }
             ScrollView {
@@ -422,7 +434,7 @@ private struct Sidebar: View {
                     SidebarRow(title: "Global", icon: "lucide-globe", count: store.globalCount, strong: true, selected: store.page == .global) {
                         store.open(.global)
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, SidebarGrid.margin)
                     .padding(.bottom, 8)
                     ForEach(store.groups) { group in section(group) }
                     Hairline()
@@ -430,7 +442,8 @@ private struct Sidebar: View {
                         SidebarRow(title: "Add client", icon: "lucide-plus") { store.dialog = .client(nil) }
                         SidebarRow(title: "Add project", icon: "lucide-plus") { store.chooseFolder() }
                     }
-                    .padding(8)
+                    .padding(.horizontal, SidebarGrid.margin)
+                    .padding(.vertical, 8)
                 }
             }
             Hairline()
@@ -458,7 +471,7 @@ private struct Sidebar: View {
         }
         if !shown.isEmpty {
             VStack(spacing: 1) { ForEach(shown) { projectRow($0) } }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, SidebarGrid.margin)
                 .padding(.vertical, 6)
         }
     }
@@ -466,7 +479,7 @@ private struct Sidebar: View {
     private func projectRow(_ project: KnownProject) -> some View {
         SidebarRow(
             title: project.name, icon: "lucide-folder", count: store.counts[project.path],
-            selected: store.page == .project(project.path)
+            selected: store.page == .project(project.path), child: true
         ) { store.open(.project(project.path)) }
         .help(project.displayPath)
         .contextMenu {
@@ -504,10 +517,12 @@ private struct SidebarBand: View {
     var body: some View {
         HStack(spacing: 0) {
             Button(action: toggle) {
-                Icon("lucide-chevron-down", size: 14)
+                Icon("lucide-chevron-down", size: SidebarGrid.icon)
                     .rotationEffect(.degrees(open ? 0 : -90))
                     .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 31, height: 32)
+                    .padding(.leading, SidebarGrid.edge)
+                    .padding(.trailing, SidebarGrid.gap)
+                    .frame(height: 32)
                     .focusRing(radius: 6)
                     .contentShape(Rectangle())
             }
@@ -531,7 +546,8 @@ private struct SidebarBand: View {
             Button(action: add) {
                 Icon("lucide-plus", size: 14)
                     .foregroundStyle(hovering ? Theme.text : Theme.textSecondary)
-                    .frame(width: 42, height: 32)
+                    // Puts the plus itself, not its box, on the numbers' right edge.
+                    .frame(width: 34, height: 32)
                     .focusRing(radius: 6)
                     .contentShape(Rectangle())
             }
@@ -539,7 +555,6 @@ private struct SidebarBand: View {
             .help("Add a project\(show == nil ? "" : " to \(title)")")
             .accessibilityLabel("Add a project\(show == nil ? "" : " to \(title)")")
         }
-        .padding(.leading, 10)
         .background(Theme.glassBand)
         .background(selected ? Theme.glassSelected : hovering ? Theme.glassHover : .clear)
         .overlay(alignment: .top) { Hairline() }
@@ -554,13 +569,15 @@ struct SidebarRow: View {
     var count: Int?
     var strong = false
     var selected = false
+    /// Belongs to the heading above it.
+    var child = false
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
-                Icon(icon, size: 14).foregroundStyle(selected || strong ? Theme.text : Theme.textSecondary)
+            HStack(spacing: SidebarGrid.gap) {
+                Icon(icon, size: SidebarGrid.icon).foregroundStyle(selected || strong ? Theme.text : Theme.textSecondary)
                 Text(verbatim: title).font(strong || selected ? .body13Medium : .body13).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 if let count {
@@ -570,7 +587,8 @@ struct SidebarRow: View {
                 }
             }
             .foregroundStyle(selected || strong ? Theme.text : Theme.textSecondary)
-            .padding(.horizontal, 10)
+            .padding(.leading, child ? SidebarGrid.indent : 0)
+            .padding(.horizontal, SidebarGrid.edge - SidebarGrid.margin)
             .frame(height: 29)
             .background(
                 RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)

@@ -411,9 +411,10 @@ struct LoadoutSwitchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             // Off is an outline. Most things are off, and forty gray pills shout over the few that aren't.
-            RoundedRectangle(cornerRadius: 9)
-                .fill(configuration.isOn ? Theme.accent : Theme.sunken)
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(configuration.isOn ? Theme.highlight : Theme.switchOff, lineWidth: 1))
+            // Two fills, not a stroke: a stroked capsule grows square tabs in snapshots.
+            Capsule()
+                .fill(configuration.isOn ? Theme.accent : Theme.switchOff)
+                .overlay { if !configuration.isOn { Capsule().inset(by: 1).fill(Theme.sunken) } }
                 .frame(width: 30, height: 18)
                 .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                     Circle().fill(configuration.isOn ? .white : Theme.switchOff)

@@ -135,7 +135,7 @@ struct ClientPage: View {
         let items = (store.inventory.items[.claude] ?? []).filter { client.usual.contains($0.id) }
         let skills = store.inventory.skills.filter { client.usual.contains("skill.\($0.key)") }
         return VStack(alignment: .leading, spacing: 8) {
-            SectionHead(icon: "lucide-package", title: "Usual tools", detail: "New \(client.name) projects start with these. Projects you already have don’t change.", tiles: true) {
+            SectionHead(icon: "lucide-package", title: "Usual tools", detail: "New \(client.name) projects start with these. Projects you already have don’t change.") {
                 Button(client.usual.isEmpty ? "Choose tools" : "Change tools") { store.dialog = .usualTools(client.id) }.buttonStyle(PushButtonStyle())
             }
             if items.isEmpty && skills.isEmpty {

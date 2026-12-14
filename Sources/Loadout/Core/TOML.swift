@@ -5,7 +5,12 @@ import Foundation
 /// which a parse-and-reprint can't promise. Not a full TOML parser: it understands
 /// `[table]` headers and single `key = value` lines.
 struct TOMLDocument {
-    private(set) var lines: [String]
+    private(set) var lines: [String] {
+        didSet { sections = Self.sections(in: lines) }
+    }
+
+    /// Kept, not worked out on each read: one look at a Codex config asks for dozens of keys.
+    private(set) var sections: [Section]
 
     struct Section {
         let path: [String]
@@ -19,6 +24,7 @@ struct TOMLDocument {
         var split = text.components(separatedBy: "\n")
         if split.last == "" { split.removeLast() }
         lines = split
+        sections = Self.sections(in: split)
     }
 
     var text: String { lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n" }
@@ -94,7 +100,7 @@ struct TOMLDocument {
 
     // MARK: Reading
 
-    var sections: [Section] {
+    private static func sections(in lines: [String]) -> [Section] {
         var result: [Section] = []
         var depth = 0
         var parsed: [(path: [String]?, header: Int)] = []

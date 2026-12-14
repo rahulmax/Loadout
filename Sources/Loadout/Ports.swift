@@ -710,11 +710,11 @@ struct SidebarPorts: View {
                         .help("Stop every server listed here. Asks once first.")
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, SidebarGrid.edge - SidebarGrid.margin)
             .frame(height: 24)
             if let notice = store.notice ?? (store.ports.isEmpty ? (store.isScanning ? "Looking…" : "No dev servers running") : nil) {
                 Text(verbatim: notice).font(.small).foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 10).padding(.bottom, 4)
+                    .padding(.horizontal, SidebarGrid.edge - SidebarGrid.margin).padding(.bottom, 4)
             }
             ScrollView {
                 VStack(spacing: 1) {
@@ -731,7 +731,8 @@ struct SidebarPorts: View {
             .scrollDisabled(CGFloat(rows.count) <= Self.maxRows)
             .frame(height: min(CGFloat(rows.count), Self.maxRows) * (Self.rowHeight + 1))
         }
-        .padding(8)
+        .padding(.horizontal, SidebarGrid.margin)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }
@@ -771,14 +772,18 @@ private struct PortRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                if pending { ProgressView().controlSize(.mini).frame(width: 7) } else { Circle().fill(dot).frame(width: 7, height: 7) }
+                Group {
+                    if pending { ProgressView().controlSize(.mini) } else { Circle().fill(dot).frame(width: 7, height: 7) }
+                }
+                .frame(width: SidebarGrid.icon)
+                .padding(.trailing, SidebarGrid.gap - 7)
                 // Built as a string first: an Int in a label gets grouped, "38,006".
                 Text(verbatim: ":\(entry.port)").font(.body13Medium).foregroundStyle(Theme.text).fixedSize()
                 Text(verbatim: name).font(.body13).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 2)
                 if health == .unhealthy && !pending { Text("No reply").font(.small).foregroundStyle(Theme.warn).fixedSize() }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, SidebarGrid.edge - SidebarGrid.margin)
             .frame(height: 27)
             .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(selected ? Theme.glassSelected : hovering ? Theme.glassHover : .clear))
             .focusRing()

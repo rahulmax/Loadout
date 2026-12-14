@@ -134,6 +134,11 @@ enum SnapshotRenderer {
             ("search", { $0.query = "design"; $0.move(.down) }),
             ("login", { store in if let item = picky(store) { store.popup = .login(item.id) } }),
             ("client", { store in if let id = store.state.clients.first?.id { store.open(.client(id)) } }),
+            ("client-login", { store in
+                guard let client = store.state.clients.first else { return }
+                store.open(.client(client.id))
+                if let item = store.shownLogins(client).first { store.popup = .login(item.id) }
+            }),
             ("add-login", { store in if let item = picky(store) { store.askForLogin(item, project: store.scope.projectPath) } }),
             ("add-project", { $0.dialog = .addProject("/tmp/new-client-site") }),
             ("global-off", { $0.dialog = .globalOff }),
