@@ -131,6 +131,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(nil)
         item.button?.highlight(!store.pinned)
+        removeMonitors()
         monitors = [
             // Only sees clicks in other apps, so it's a click away from Loadout.
             NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
@@ -154,13 +155,17 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func close() {
         guard panel.isVisible else { return }
-        for monitor in monitors { NSEvent.removeMonitor(monitor) }
-        monitors = []
+        removeMonitors()
         store.popup = nil
         ports.stopAutoRefresh()
         panel.orderOut(nil)
         item.button?.highlight(false)
         closedAt = Date()
+    }
+
+    private func removeMonitors() {
+        for monitor in monitors { NSEvent.removeMonitor(monitor) }
+        monitors = []
     }
 
     /// A folder picker or a sign-in takes the user out of the panel, and they come back to it.

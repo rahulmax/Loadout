@@ -6,6 +6,8 @@ enum LoadoutError: LocalizedError {
     case notJSONObject(String)
     case changedElsewhere(String)
     case editedElsewhere(String)
+    case notText(String)
+    case busy(String)
 
     var errorDescription: String? {
         switch self {
@@ -13,8 +15,18 @@ enum LoadoutError: LocalizedError {
         case .notJSONObject(let file): return "\(file) isn't a JSON object. Fix it by hand, then try again."
         case .changedElsewhere(let file): return "\(file) changed since then, so undo stopped to keep that change."
         case .editedElsewhere(let file): return "\(file) was changed somewhere else while you were editing, so it wasn’t saved. Copy your text, cancel, and try again."
+        case .busy(let file): return "\(file) keeps changing, so nothing was saved. Try again in a moment."
+        case .notText(let file): return "\(file) can’t be read as text, so nothing was changed. Save it as UTF-8, then try again."
         }
     }
+}
+
+/// Reads a text file. Only a missing file reads as empty: one that's there but can't be
+/// read would otherwise look blank, and be written over.
+func readText(_ url: URL) throws -> String {
+    guard FileManager.default.fileExists(atPath: url.path) else { return "" }
+    guard let text = try? String(contentsOf: url, encoding: .utf8) else { throw LoadoutError.notText(url.lastPathComponent) }
+    return text
 }
 
 /// Reads a JSON object. A missing or empty file reads as an empty object.
@@ -116,15 +128,25 @@ final class ConfigWriter {
         inverse: @escaping (inout [String: Any]) -> Void
     ) throws {
         try guardWritable(url)
-        var json = try readJSONObject(url)
-        mutate(&json)
-        try atomicWrite(try encodeJSONObject(json), to: url)
-        current.inverses.append { [weak self] in
-            guard let self else { return }
-            var latest = try readJSONObject(url)
-            inverse(&latest)
-            try self.atomicWrite(try encodeJSONObject(latest), to: url)
+        guard try rewrite(url, mutate) else { return }
+        current.inverses.append { [weak self] in _ = try self?.rewrite(url, inverse) }
+    }
+
+    /// Returns false when there was nothing to change. A running session can save the file
+    /// between the read and the write, so the change is worked out again if it did.
+    private func rewrite(_ url: URL, _ mutate: (inout [String: Any]) -> Void) throws -> Bool {
+        for _ in 0..<5 {
+            let read = try? Data(contentsOf: url)
+            let before = try readJSONObject(url)
+            var json = before
+            mutate(&json)
+            if NSDictionary(dictionary: before).isEqual(to: json) { return false }
+            let data = try encodeJSONObject(json)
+            guard (try? Data(contentsOf: url)) == read else { continue }
+            try atomicWrite(data, to: url)
+            return true
         }
+        throw LoadoutError.busy(url.lastPathComponent)
     }
 
     func writeText(_ text: String, to url: URL, removeIfBlank: Bool = false) throws {
@@ -165,10 +187,14 @@ final class ConfigWriter {
         let tmp = url.appendingPathExtension("loadout-tmp")
         // These files can hold tokens, so a failed write leaves no copy behind.
         defer { try? fm.removeItem(at: tmp) }
-        try data.write(to: tmp, options: .atomic)
-        if let permissions {
-            try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: tmp.path)
-        }
+        try? fm.removeItem(at: tmp)
+        // Private from its first byte. It only opens up to what the real file allows.
+        let file = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard file >= 0 else { throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: tmp.path]) }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        try handle.write(contentsOf: data)
+        try handle.close()
+        try fm.setAttributes([.posixPermissions: permissions ?? 0o644], ofItemAtPath: tmp.path)
         if fm.fileExists(atPath: url.path) {
             _ = try fm.replaceItemAt(url, withItemAt: tmp)
         } else {

@@ -53,7 +53,7 @@ final class Engine {
         switch control.target {
         case .claudePlugin(let id):
             try editLocal(project) { json in
-                var map = json["enabledPlugins"] as? [String: Bool] ?? [:]
+                var map = json["enabledPlugins"] as? [String: Any] ?? [:]
                 map.removeValue(forKey: id)
                 Self.store(&json, "enabledPlugins", map.isEmpty ? nil : map)
             }
@@ -103,17 +103,26 @@ final class Engine {
     }
 
     private static func remove(_ json: inout [String: Any], _ key: String, _ ref: ClaudeServerRef, forAllow: Bool) {
-        guard var list = json[key] as? [[String: Any]] else { return }
+        guard var list = json[key] as? [Any] else { return }
         let before = list.count
-        list.removeAll { ClaudeRules.entry($0, matches: ref, forAllow: forAllow) }
+        list.removeAll { ($0 as? [String: Any]).map { ClaudeRules.entry($0, matches: ref, forAllow: forAllow) } ?? false }
         guard list.count != before else { return }
         // Project lists go away when empty. The user allowlist stays: empty means default-off.
         store(&json, key, list.isEmpty ? nil : list)
     }
 
+    private static func rules(_ json: [String: Any], _ key: String) -> [[String: Any]] {
+        (json[key] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+    }
+
+    /// Adds to a rule list and leaves what's in it alone, even an entry Loadout can't read.
+    private static func append(_ json: inout [String: Any], _ key: String, _ rules: [[String: Any]]) {
+        json[key] = (json[key] as? [Any] ?? []) + rules
+    }
+
     private func setClaudePlugin(_ id: String, on: Bool, scope: Scope) throws {
         let apply: (inout [String: Any]) -> Void = { json in
-            var map = json["enabledPlugins"] as? [String: Bool] ?? [:]
+            var map = json["enabledPlugins"] as? [String: Any] ?? [:]
             map[id] = on
             json["enabledPlugins"] = map
         }
@@ -136,19 +145,15 @@ final class Engine {
                 Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
                 Self.deny(&json, names: others)
                 if settings.allowlistActive && !settings.allowedAbove(ref),
-                   !ClaudeRules.anyMatch(json["allowedMcpServers"] as? [[String: Any]] ?? [], ref, forAllow: true),
+                   !ClaudeRules.anyMatch(Self.rules(json, "allowedMcpServers"), ref, forAllow: true),
                    let rule = ref.allowRule {
-                    var allow = json["allowedMcpServers"] as? [[String: Any]] ?? []
-                    allow.append(rule.json)
-                    json["allowedMcpServers"] = allow
+                    Self.append(&json, "allowedMcpServers", [rule.json])
                 }
             } else {
                 Self.remove(&json, "allowedMcpServers", ref, forAllow: true)
                 // One rule for the whole service replaces any that picked a login.
                 Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
-                var deny = json["deniedMcpServers"] as? [[String: Any]] ?? []
-                deny.append(ref.denyRule.json)
-                json["deniedMcpServers"] = deny
+                Self.append(&json, "deniedMcpServers", [ref.denyRule.json])
             }
         }
         if on { try clearSlashDisable(ref.names, project: project) }
@@ -156,9 +161,7 @@ final class Engine {
 
     private static func deny(_ json: inout [String: Any], names: Set<String>) {
         guard !names.isEmpty else { return }
-        var deny = json["deniedMcpServers"] as? [[String: Any]] ?? []
-        for name in names.sorted() { deny.append(["serverName": name]) }
-        json["deniedMcpServers"] = deny
+        append(&json, "deniedMcpServers", names.sorted().map { ["serverName": $0] })
     }
 
     /// Every entry for this service except the one the project signs in with. Claude Code
@@ -284,20 +287,15 @@ final class Engine {
     private func setClaudeServerDefault(_ ref: ClaudeServerRef, on: Bool, settings: ClaudeSettings) throws {
         try editUser { json in
             if settings.hasUserAllowlist {
-                var allow = json["allowedMcpServers"] as? [[String: Any]] ?? []
-                allow.removeAll { ClaudeRules.entry($0, matches: ref, forAllow: true) }
-                if on {
-                    Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
-                    if let rule = ref.allowRule { allow.append(rule.json) }
-                }
-                json["allowedMcpServers"] = allow
+                Self.remove(&json, "allowedMcpServers", ref, forAllow: true)
+                if on { Self.remove(&json, "deniedMcpServers", ref, forAllow: false) }
+                // Written even when it's empty. Without the key everything would be allowed.
+                Self.append(&json, "allowedMcpServers", on ? [ref.allowRule?.json].compactMap { $0 } : [])
             } else if on {
                 Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
             } else {
-                var deny = json["deniedMcpServers"] as? [[String: Any]] ?? []
-                if !ClaudeRules.anyMatch(deny, ref, forAllow: false) {
-                    deny.append(ref.denyRule.json)
-                    json["deniedMcpServers"] = deny
+                if !ClaudeRules.anyMatch(Self.rules(json, "deniedMcpServers"), ref, forAllow: false) {
+                    Self.append(&json, "deniedMcpServers", [ref.denyRule.json])
                 }
             }
         }
@@ -333,7 +331,7 @@ final class Engine {
     // MARK: Codex
 
     private func editToml(_ url: URL, removeIfBlank: Bool, _ mutate: (inout TOMLDocument) -> Void) throws {
-        var doc = TOMLDocument((try? String(contentsOf: url, encoding: .utf8)) ?? "")
+        var doc = TOMLDocument(try readText(url))
         mutate(&doc)
         try writer.writeText(doc.text, to: url, removeIfBlank: removeIfBlank)
     }
@@ -405,8 +403,8 @@ final class Engine {
     private func setAntigravity(_ name: String, definition: ServerDefinition?, on: Bool, scope: Scope) throws {
         guard let project = scope.projectPath else {
             try writer.editJSON(paths.antigravityConfig) { json in
-                var servers = json["mcpServers"] as? [String: [String: Any]] ?? [:]
-                var entry = servers[name] ?? [:]
+                var servers = json["mcpServers"] as? [String: Any] ?? [:]
+                var entry = servers[name] as? [String: Any] ?? [:]
                 if on { entry.removeValue(forKey: "disabled") } else { entry["disabled"] = true }
                 servers[name] = entry
                 json["mcpServers"] = servers
@@ -440,7 +438,7 @@ final class Engine {
 
     func setSkills(_ skills: [SkillItem], to value: SkillOverride, scope: Scope) throws {
         let apply: (inout [String: Any]) -> Void = { json in
-            var map = json["skillOverrides"] as? [String: String] ?? [:]
+            var map = json["skillOverrides"] as? [String: Any] ?? [:]
             for skill in skills {
                 // Under All projects "on" is the absence of a setting. In a project it
                 // has to be written, or the default could still turn the skill off.
@@ -463,7 +461,7 @@ final class Engine {
 
     func resetSkill(_ skill: SkillItem, project: String) throws {
         try editLocal(project) { json in
-            var map = json["skillOverrides"] as? [String: String] ?? [:]
+            var map = json["skillOverrides"] as? [String: Any] ?? [:]
             map.removeValue(forKey: skill.key)
             Self.store(&json, "skillOverrides", map.isEmpty ? nil : map)
         }
@@ -474,7 +472,7 @@ final class Engine {
     func removeDeadOverrides(_ keys: [String]) throws {
         let dead = Set(keys)
         try editUser { json in
-            var map = json["skillOverrides"] as? [String: String] ?? [:]
+            var map = json["skillOverrides"] as? [String: Any] ?? [:]
             map = map.filter { !dead.contains($0.key) }
             Self.store(&json, "skillOverrides", map.isEmpty ? nil : map)
         }
@@ -492,11 +490,8 @@ final class Engine {
         let user = try readJSONObject(paths.claudeSettings)
         if user["allowedMcpServers"] == nil, !parked.isEmpty {
             try editUser { json in
-                var deny = json["deniedMcpServers"] as? [[String: Any]] ?? []
-                for name in parked.keys.sorted() where !deny.contains(where: { $0["serverName"] as? String == name }) {
-                    deny.append(["serverName": name])
-                }
-                json["deniedMcpServers"] = deny
+                let denied = Set(Self.rules(json, "deniedMcpServers").compactMap { $0["serverName"] as? String })
+                Self.deny(&json, names: Set(parked.keys).subtracting(denied))
             }
         }
         try writer.editJSON(paths.claudeJson) { json in

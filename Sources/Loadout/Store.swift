@@ -128,6 +128,8 @@ final class AppStore: ObservableObject {
     @Published private(set) var note: Note?
     @Published private(set) var discovery: Discovery = .running
     @Published private(set) var canUndo = false
+    /// Said until the next change goes through, since reading the files again clears errors.
+    private var damage: String?
     @Published private(set) var addonInstalled = false
     @Published private(set) var addonBusy = false
     @Published var dialog: Dialog? {
@@ -186,7 +188,9 @@ final class AppStore: ObservableObject {
         self.readOnly = readOnly
         paths = Paths(home: home ?? Self.defaultHome)
         writer = ConfigWriter(readOnly: readOnly)
-        engine = Engine(paths: paths, state: AppState.load(paths), writer: writer)
+        let loaded = AppState.load(paths)
+        engine = Engine(paths: paths, state: loaded.state, writer: writer)
+        damage = loaded.problem
         if !readOnly { cleanUpOldVersions() }
         if let initialScope {
             page = initialScope.projectPath.map(Page.project) ?? .global
@@ -260,7 +264,7 @@ final class AppStore: ObservableObject {
                 .union(global.skills.filter { $0.state.loads }.map { "skill.\($0.key)" })
             globalCount = global.onCount
             if let path = scope.projectPath { counts[path] = inventory.onCount }
-            lastError = nil
+            lastError = damage
         } catch {
             lastError = "Could not read settings: \(error.localizedDescription)"
         }
@@ -301,6 +305,7 @@ final class AppStore: ObservableObject {
     }
 
     private func finishLoadingProjects(_ found: [KnownProject]) {
+        matchSpelling(to: found.map(\.path))
         applyCatalog(found)
         catalogLoading = false
         if catalogStale {
@@ -309,6 +314,15 @@ final class AppStore: ObservableObject {
             return
         }
         loadCounts()
+    }
+
+    private func matchSpelling(to listed: [String]) {
+        let before = engine.state
+        engine.state.matchSpelling(to: listed)
+        guard engine.state.choicesDiffer(from: before) || engine.state.hiddenProjects != before.hiddenProjects
+            || engine.state.selectedProject != before.selectedProject else { return }
+        saveState()
+        if case .project(let path) = page, path == before.selectedProject, let now = engine.state.selectedProject, now != path { page = .project(now) }
     }
 
     private func loadCounts() {
@@ -646,6 +660,7 @@ final class AppStore: ObservableObject {
                 canUndo = true
             }
             lastError = nil
+            damage = nil
             changeMessage = message
             note = Note(text: "\(message).")
         } catch {
@@ -691,6 +706,11 @@ final class AppStore: ObservableObject {
         } catch {
             _ = writer.finishChange()
             lastError = error.localizedDescription
+            // A file that changed since can't be undone any more, and would block the
+            // steps before it. Anything else, like a full disk, can be tried again.
+            if case LoadoutError.changedElsewhere = error { return }
+            undoStack.append(entry)
+            canUndo = true
         }
     }
 
@@ -1271,7 +1291,7 @@ final class AppStore: ObservableObject {
 
     func addSection(_ text: String, to file: InstructionFile) -> Bool {
         perform("Added a section to \(file.name)", reaches: false) {
-            var document = InstructionDocument(try String(contentsOf: file.url, encoding: .utf8))
+            var document = InstructionDocument(try readText(file.url))
             document.append(text)
             try engine.saveText(document.text, to: file.url, base: file.text)
         }

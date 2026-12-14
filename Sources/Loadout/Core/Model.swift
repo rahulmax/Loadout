@@ -316,18 +316,18 @@ struct ClaudeSettings {
 
     func pluginEnabled(_ id: String) -> Bool {
         for file in [local, shared, user] {
-            if let value = (file["enabledPlugins"] as? [String: Bool])?[id] { return value }
+            if let value = (file["enabledPlugins"] as? [String: Any])?[id] as? Bool { return value }
         }
         return true
     }
 
     func pluginSetLocally(_ id: String) -> Bool {
-        (local["enabledPlugins"] as? [String: Bool])?[id] != nil
+        (local["enabledPlugins"] as? [String: Any])?[id] != nil
     }
 
     func pluginSetHere(_ id: String) -> Bool {
-        (local["enabledPlugins"] as? [String: Bool])?[id] != nil
-            || (shared["enabledPlugins"] as? [String: Bool])?[id] != nil
+        (local["enabledPlugins"] as? [String: Any])?[id] != nil
+            || (shared["enabledPlugins"] as? [String: Any])?[id] != nil
     }
 }
 
@@ -623,8 +623,12 @@ struct AppState: Codable {
     /// Every key is optional, so a file from an older version still loads.
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
+        let repairing = decoder.userInfo[Self.repairing] != nil
         func read<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T {
-            try box.decodeIfPresent(T.self, forKey: key) ?? fallback
+            do { return try box.decodeIfPresent(T.self, forKey: key) ?? fallback } catch {
+                if repairing { return fallback }
+                throw error
+            }
         }
         harnesses = try read(.harnesses, [:])
         presets = try read(.presets, [])
@@ -634,9 +638,9 @@ struct AppState: Codable {
         connectedOnce = try read(.connectedOnce, [])
         linkedProjects = try read(.linkedProjects, [])
         antigravityOff = try read(.antigravityOff, [:])
-        migrationBackup = try box.decodeIfPresent(String.self, forKey: .migrationBackup)
-        globalOffBackup = try box.decodeIfPresent(String.self, forKey: .globalOffBackup)
-        selectedProject = try box.decodeIfPresent(String.self, forKey: .selectedProject)
+        migrationBackup = try read(.migrationBackup, nil)
+        globalOffBackup = try read(.globalOffBackup, nil)
+        selectedProject = try read(.selectedProject, nil)
         extraProjects = try read(.extraProjects, [])
         hiddenProjects = try read(.hiddenProjects, [])
         clients = try read(.clients, [])
@@ -687,10 +691,52 @@ struct AppState: Codable {
         var definition: ServerDefinition { ServerDefinition(url: url, command: command, args: args) }
     }
 
-    static func load(_ paths: Paths) -> AppState {
-        guard let data = try? Data(contentsOf: paths.stateFile),
-              let state = try? JSONDecoder().decode(AppState.self, from: data) else { return AppState() }
-        return state
+    private static let repairing = CodingUserInfoKey(rawValue: "repairing")!
+
+    /// `problem` is set when the file was damaged. The next save writes over it, so it's
+    /// copied first, and every part that still reads is kept.
+    static func load(_ paths: Paths) -> (state: AppState, problem: String?) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: paths.stateFile.path) else { return (AppState(), nil) }
+        let data = try? Data(contentsOf: paths.stateFile)
+        if let data, let state = try? JSONDecoder().decode(AppState.self, from: data) { return (state, nil) }
+        let copy = paths.stateFile.appendingPathExtension("bad")
+        try? fm.removeItem(at: copy)
+        try? fm.copyItem(at: paths.stateFile, to: copy)
+        let decoder = JSONDecoder()
+        decoder.userInfo[repairing] = true
+        let state = data.flatMap { try? decoder.decode(AppState.self, from: $0) } ?? AppState()
+        return (state, "Loadout’s own settings were damaged, so some clients or logins may be missing. The old file is kept at \(copy.path).")
+    }
+
+    /// On a Mac `Synacor` and `synacor` are one folder, and which one the tools' history
+    /// lists can change. Choices saved under the other spelling move to the listed one.
+    mutating func matchSpelling(to listed: [String]) {
+        let spelling = Dictionary(listed.map { ($0.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+        let exact = Set(listed)
+        func fix(_ path: String) -> String {
+            guard !exact.contains(path), let other = spelling[path.lowercased()], Self.sameFolder(path, other) else { return path }
+            return other
+        }
+        func keys<V>(_ map: [String: V]) -> [String: V] {
+            // When both are there, the listed spelling is the one that was in use.
+            map.reduce(into: [:]) { result, pair in
+                let path = fix(pair.key)
+                if path == pair.key || map[path] == nil { result[path] = pair.value }
+            }
+        }
+        projectClients = keys(projectClients)
+        projectLogins = keys(projectLogins)
+        antigravityOff = keys(antigravityOff)
+        hiddenProjects = uniqued(hiddenProjects.map(fix))
+        extraProjects = uniqued(extraProjects.map(fix))
+        linkedProjects = uniqued(linkedProjects.map(fix))
+        selectedProject = selectedProject.map(fix)
+    }
+
+    private static func sameFolder(_ a: String, _ b: String) -> Bool {
+        var (first, second) = (stat(), stat())
+        return stat(a, &first) == 0 && stat(b, &second) == 0 && first.st_dev == second.st_dev && first.st_ino == second.st_ino
     }
 
     func save(_ paths: Paths) throws {

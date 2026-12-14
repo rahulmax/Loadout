@@ -301,7 +301,7 @@ final class StateTests: XCTestCase {
     func testStateFromAnOlderVersionStillLoads() throws {
         let f = try Fixture()
         try f.write(f.paths.stateFile, #"{"harnesses":{"codex":false},"migrationBackup":"/b.json","extraProjects":["/p"],"presets":[]}"#)
-        let state = AppState.load(f.paths)
+        let state = AppState.load(f.paths).state
         XCTAssertEqual(state.migrationBackup, "/b.json")
         XCTAssertEqual(state.extraProjects, ["/p"])
         XCTAssertEqual(state.harnesses, ["codex": false])

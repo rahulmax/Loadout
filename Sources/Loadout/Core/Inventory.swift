@@ -185,9 +185,13 @@ enum ProjectCatalog {
     /// The known project a working directory belongs to: the deepest one containing it.
     /// The home folder never counts, or everything would land in it.
     static func owner(of cwd: String, among projects: [String]) -> String? {
-        projects
-            .filter { cwd == $0 || cwd.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
-            .max { $0.count < $1.count }
+        func deepest(_ cwd: String, _ shape: (String) -> String) -> String? {
+            projects
+                .filter { let path = shape($0); return cwd == path || cwd.hasPrefix(path.hasSuffix("/") ? path : path + "/") }
+                .max { $0.count < $1.count }
+        }
+        // `cd synacor` gets into `Synacor` too, and the session then reports what was typed.
+        return deepest(cwd) { $0 } ?? deepest(cwd.lowercased()) { $0.lowercased() }
     }
 }
 
@@ -287,7 +291,7 @@ struct InventoryLoader {
         for (harness, list) in byHarness {
             inventory.toolCounts[harness] = ToolCounts(controls: list, skills: harness == .claude ? skills.count : 0)
         }
-        let overrides = settings.user["skillOverrides"] as? [String: String] ?? [:]
+        let overrides = settings.user["skillOverrides"] as? [String: Any] ?? [:]
         inventory.deadOverrideKeys = showsClaude ? overrides.keys.filter { $0.contains(":") }.sorted() : []
         inventory.needsMigration = showsClaude && !settings.hasUserAllowlist
         return inventory
@@ -953,7 +957,7 @@ struct InventoryLoader {
     // MARK: Skills
 
     private func overrides(_ file: [String: Any]) -> [String: SkillOverride] {
-        (file["skillOverrides"] as? [String: String] ?? [:]).compactMapValues { SkillOverride(rawValue: $0) }
+        (file["skillOverrides"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? String).flatMap(SkillOverride.init) }
     }
 
     /// Resolves local > project > user. A skill that opts out of model use stays Manual

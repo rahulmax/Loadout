@@ -27,8 +27,8 @@ enum GlobalOff {
 
         var summary = Summary(turnedOff: 0, projects: projects.count)
         try engine.writer.editJSON(paths.claudeSettings) { json in
-            var plugins = json["enabledPlugins"] as? [String: Bool] ?? [:]
-            var skills = json["skillOverrides"] as? [String: String] ?? [:]
+            var plugins = json["enabledPlugins"] as? [String: Any] ?? [:]
+            var skills = json["skillOverrides"] as? [String: Any] ?? [:]
             var allow: [[String: Any]] = []
             for item in global.items[.claude] ?? [] {
                 let stays = keep.contains(item.id)
