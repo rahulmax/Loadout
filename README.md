@@ -80,6 +80,7 @@ Single executable wrapped into a `.app` bundle with `LSUIElement=true`. SwiftUI 
 - `Sources/Loadout/Core/TOML.swift` — line-based editor that keeps comments and formatting
 - `Tests/LoadoutTests` — unit tests on a temp home, plus tests that ask the real `claude` and `codex` CLIs about what the engine wrote (fake `HOME` and `CODEX_HOME`; skipped if a CLI is absent)
 - `docs/per-project-plan.md` — how each tool was tested, and the design that came from it
+- `docs/intent-model.ts` — typed model of what Loadout manages, each intent and what it writes, the reload protocol, the rules that never bend and the facts they rest on. Type-checked, not compiled into the app; change it with the behaviour
 
 **Where it writes:**
 
