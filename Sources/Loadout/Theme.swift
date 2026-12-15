@@ -157,7 +157,7 @@ private struct CastShadow: View {
 extension View {
     /// A piece of glass: a button, a tile or a card. The rim catches the light, unless a color says more.
     func raisedSurface(_ fill: Color = Theme.raised, radius: CGFloat = Theme.radius, line: Color? = nil, lifted: Bool = true) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let shape = SurfaceShape(radius: radius)
         return background {
             ZStack {
                 if lifted { CastShadow(radius: radius, color: Theme.lift, blur: 4, drop: 2) }
@@ -664,5 +664,25 @@ struct Banner<Actions: View>: View {
         .padding(.trailing, 10)
         .padding(.vertical, 9)
         .raisedSurface(warn ? Theme.warnChip : Theme.raised, radius: 14, line: warn ? Theme.warn.opacity(0.3) : nil, lifted: false)
+    }
+}
+
+/// A rounded rectangle that becomes a capsule once its corners reach half its height. A
+/// continuous corner at that size strokes with a tick at each end.
+struct SurfaceShape: InsettableShape {
+    var radius: CGFloat
+    var inset: CGFloat = 0
+
+    func path(in rect: CGRect) -> Path {
+        let box = rect.insetBy(dx: inset, dy: inset)
+        let corner = max(0, radius - inset)
+        if corner * 2 >= min(box.width, box.height) - 0.5 { return Capsule(style: .circular).path(in: box) }
+        return RoundedRectangle(cornerRadius: corner, style: .continuous).path(in: box)
+    }
+
+    func inset(by amount: CGFloat) -> SurfaceShape {
+        var shape = self
+        shape.inset += amount
+        return shape
     }
 }

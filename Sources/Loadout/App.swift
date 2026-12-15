@@ -154,6 +154,7 @@ enum SnapshotRenderer {
             ("add-login", { store in if let item = picky(store) { store.askForLogin(item, project: store.scope.projectPath) } }),
             ("add-project", { $0.dialog = .addProject("/tmp/new-client-site") }),
             ("global-off", { $0.dialog = .globalOff }),
+            ("port", { $0.popup = .port(3000) }),
             ("codex", { $0.show(.codex) }),
             ("settings", { $0.open(.settings) }),
             ("settings-shared", { $0.projectLayer = .shared; $0.open(.settings) }),
