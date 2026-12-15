@@ -87,15 +87,19 @@ enum SnapshotRenderer {
         ports.refresh()
 
         let shots = scenes(scope)
+        // `LOADOUT_SNAPSHOT_SIZE=1320x820` crops the panel for pictures that don't need its full height.
+        let size = ProcessInfo.processInfo.environment["LOADOUT_SNAPSHOT_SIZE"]
+            .map { $0.split(separator: "x").compactMap { Double($0) } }
+            .flatMap { $0.count == 2 ? CGSize(width: $0[0], height: $0[1]) : nil } ?? CGSize(width: 1320, height: 1024)
         var jobs: [(name: String, view: NSView, prepare: () -> Void)] = []
         for (appearanceName, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
             for (name, prepare) in shots {
                 let store = AppStore(readOnly: true, initialScope: scope)
                 // Blur never reaches a snapshot, so something stands in for the desktop.
                 let desktop = LinearGradient(colors: [.blue, .orange, .brown], startPoint: .top, endPoint: .bottom).opacity(0.5)
-                let host = NSHostingView(rootView: MainView(store: store, ports: ports).frame(width: 1320, height: 1024).background(desktop))
+                let host = NSHostingView(rootView: MainView(store: store, ports: ports).frame(width: size.width, height: size.height).background(desktop))
                 let window = NSWindow(
-                    contentRect: NSRect(x: -6000, y: -4000, width: 1320, height: 1024),
+                    contentRect: NSRect(x: -6000, y: -4000, width: size.width, height: size.height),
                     styleMask: [.borderless], backing: .buffered, defer: false
                 )
                 window.appearance = NSAppearance(named: appearance)
@@ -114,6 +118,8 @@ enum SnapshotRenderer {
             for job in jobs { withTransaction(still) { job.prepare() } }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 for job in jobs {
+                    // The first control takes key focus in a fresh window, and its ring isn't part of the panel.
+                    job.view.window?.makeFirstResponder(nil)
                     job.view.layoutSubtreeIfNeeded()
                     guard let rep = job.view.bitmapImageRepForCachingDisplay(in: job.view.bounds) else { continue }
                     job.view.cacheDisplay(in: job.view.bounds, to: rep)
@@ -128,17 +134,22 @@ enum SnapshotRenderer {
     }
 
     @MainActor private static func scenes(_ scope: Scope) -> [(String, (AppStore) -> Void)] {
-        func picky(_ store: AppStore) -> ToolItem? { store.loginServices.max { ($0.login?.options.count ?? 0) < ($1.login?.options.count ?? 0) } }
+        func picky(_ store: AppStore) -> ToolItem? { picky(store.loginServices) }
+        func picky(_ items: [ToolItem]) -> ToolItem? { items.max { ($0.login?.options.count ?? 0) < ($1.login?.options.count ?? 0) } }
+        /// The row on the page with the most logins to choose from, so its menu has something to show.
+        func pickyRow(_ store: AppStore) -> ToolItem? {
+            picky((store.inventory.items[.claude] ?? []).filter { item in item.login != nil && item.controls.contains { $0.on } })
+        }
         return [
             ("main", { _ in }),
             ("global", { $0.open(.global) }),
             ("search", { $0.query = "design"; $0.move(.down) }),
-            ("login", { store in if let item = picky(store) { store.popup = .login(item.id) } }),
+            ("login", { store in if let item = pickyRow(store) { store.popup = .login(item.id) } }),
             ("client", { store in if let id = store.state.clients.first?.id { store.open(.client(id)) } }),
             ("client-login", { store in
                 guard let client = store.state.clients.first else { return }
                 store.open(.client(client.id))
-                if let item = store.shownLogins(client).first { store.popup = .login(item.id) }
+                if let item = picky(store.shownLogins(client)) { store.popup = .login(item.id) }
             }),
             ("add-login", { store in if let item = picky(store) { store.askForLogin(item, project: store.scope.projectPath) } }),
             ("add-project", { $0.dialog = .addProject("/tmp/new-client-site") }),

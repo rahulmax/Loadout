@@ -47,6 +47,38 @@ enum PortScanner {
         let command: String
     }
 
+    #if DEBUG
+    /// A fixture home can hold `ports.json` in place of the Mac's real servers, so
+    /// snapshots never show them: `[{"port": 3000, "project": "site", "path": "~/Code/site",
+    /// "framework": "Next.js", "command": "pnpm dev", "uptime": "2h", "healthy": true}]`.
+    static func fixture() -> (entries: [PortEntry], health: [Int: PortHealth])? {
+        guard ProcessInfo.processInfo.environment["LOADOUT_HOME"] != nil else { return nil }
+        let url = AppStore.defaultHome.appendingPathComponent("ports.json")
+        guard let data = try? Data(contentsOf: url),
+              let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
+        var entries: [PortEntry] = []
+        var health: [Int: PortHealth] = [:]
+        for (index, item) in list.enumerated() {
+            guard let port = item["port"] as? Int else { continue }
+            let path = (item["path"] as? String).map { ($0 as NSString).expandingTildeInPath }
+            entries.append(PortEntry(
+                port: port,
+                pid: pid_t(41000 + index * 37),
+                processName: item["process"] as? String ?? "node",
+                command: item["command"] as? String ?? "",
+                cwd: path,
+                projectName: item["project"] as? String,
+                framework: item["framework"] as? String,
+                uptime: item["uptime"] as? String,
+                isZombie: false,
+                isOrphaned: false
+            ))
+            health[port] = item["healthy"] as? Bool == false ? .unhealthy : .healthy
+        }
+        return (entries.sorted { $0.port < $1.port }, health)
+    }
+    #endif
+
     /// Full scan: listening TCP sockets -> enriched, filtered, sorted rows.
     static func scan() -> [PortEntry] {
         let raw = listeningSockets()
@@ -516,6 +548,13 @@ final class PortsStore: ObservableObject {
     private var noticeTask: Task<Void, Never>?
 
     func refresh() {
+        #if DEBUG
+        if let fixture = PortScanner.fixture() {
+            ports = fixture.entries
+            health = fixture.health
+            return
+        }
+        #endif
         guard !isScanning else {
             rescanQueued = true
             return
