@@ -26,6 +26,20 @@ private extension Fixture {
 }
 
 final class LoginTests: XCTestCase {
+    func testAddingALoginKeepsOtherProjectsOnTheirOwn() throws {
+        let f = try Fixture()
+        try f.twoLogins()
+        let scope = Scope.project(f.project)
+        try f.engine.setItem(try f.item("Figma", scope), on: true, scope: scope)
+        try f.engine.pickLogin("figma", key: figmaKey, project: f.project)
+        let control = try f.item("Figma", scope).controls[0]
+        guard case .claudeServer(let ref) = control.target else { return XCTFail("Not a Claude server") }
+
+        try f.engine.addLoginEntry("figma-client-b", ref: ref, in: f.paths)
+        XCTAssertEqual(try f.item("Figma", scope).controls[0].liveNames, ["figma"])
+        XCTAssertTrue(try f.denied(f.project).contains(["serverName": "figma-client-b"]))
+    }
+
     func testClientLoginIsTheOnlyOneThatConnects() throws {
         let f = try Fixture()
         try f.twoLogins()
@@ -312,6 +326,35 @@ final class ProfileTests: XCTestCase {
 }
 
 final class StateTests: XCTestCase {
+    func testTheAppAndTheCommandKeepEachOthersSaves() throws {
+        let f = try Fixture()
+        var first = AppState()
+        first.linkedProjects = ["/a"]
+        try first.save(f.paths)
+        var app = AppState.load(f.paths).state
+        var command = AppState.load(f.paths).state
+
+        command.antigravityOff[f.project] = ["alpha": .init(url: "https://alpha.example/mcp", command: nil, args: [])]
+        command.linkedProjects.append("/b")
+        try command.save(f.paths)
+        app.harnesses["codex"] = true
+        app.linkedProjects.removeAll { $0 == "/a" }
+        try app.save(f.paths)
+
+        let saved = AppState.load(f.paths).state
+        XCTAssertEqual(saved.antigravityOff[f.project]?["alpha"]?.url, "https://alpha.example/mcp", "The command's save stays")
+        XCTAssertEqual(saved.harnesses["codex"], true)
+        XCTAssertEqual(saved.linkedProjects, ["/b"])
+        XCTAssertNotNil(app.antigravityOff[f.project], "The app takes it in as it saves")
+
+        var reader = AppState.load(f.paths).state
+        command.harnesses["cursor"] = false
+        try command.save(f.paths)
+        reader.refresh(f.paths)
+        XCTAssertEqual(reader.harnesses["cursor"], false)
+        XCTAssertEqual(reader.harnesses["codex"], true)
+    }
+
     func testStateFromAnOlderVersionStillLoads() throws {
         let f = try Fixture()
         try f.write(f.paths.stateFile, #"{"harnesses":{"codex":false},"migrationBackup":"/b.json","extraProjects":["/p"],"presets":[]}"#)
@@ -796,5 +839,35 @@ final class LiveReloadTests: XCTestCase {
         let sessions = [OtherSessions.Session(harness: .codex, pid: 1, folder: "/w/app/src"), .init(harness: .codex, pid: 2, folder: "/w/apple")]
         XCTAssertEqual(OtherSessions.affected(by: .codex, in: .project("/w/app"), sessions: sessions).map(\.pid), [1])
         XCTAssertEqual(OtherSessions.affected(by: .codex, in: .allProjects, sessions: sessions).count, 2)
+    }
+}
+
+final class BroadRuleTests: XCTestCase {
+    private func fixture(_ settings: [String: Any]) throws -> Fixture {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, ["mcpServers": [
+            "figma": ["type": "http", "url": figma],
+            "slack": ["type": "http", "url": "https://mcp.slack.com/mcp"],
+        ]])
+        try f.writeJSON(f.paths.claudeSettings, settings)
+        return f
+    }
+
+    func testTurningOneOffKeepsTheOthersABroadRuleAllowed() throws {
+        let f = try fixture(["allowedMcpServers": [["serverUrl": "https://*/*"]]])
+        XCTAssertTrue(try f.item("Slack", .allProjects).on)
+        try f.engine.setItem(try f.item("Figma", .allProjects), on: false, scope: .allProjects)
+        XCTAssertFalse(try f.item("Figma", .allProjects).on)
+        XCTAssertTrue(try f.item("Slack", .allProjects).on)
+    }
+
+    func testTurningOneOnKeepsTheOthersABroadRuleBlocked() throws {
+        let f = try fixture(["allowedMcpServers": [["serverUrl": "https://*/*"]]])
+        try f.writeJSON(f.paths.claudeLocal(f.project), ["deniedMcpServers": [["serverUrl": "https://*/*"]]])
+        let scope = Scope.project(f.project)
+        XCTAssertFalse(try f.item("Slack", scope).on)
+        try f.engine.setItem(try f.item("Figma", scope), on: true, scope: scope)
+        XCTAssertTrue(try f.item("Figma", scope).on)
+        XCTAssertFalse(try f.item("Slack", scope).on)
     }
 }

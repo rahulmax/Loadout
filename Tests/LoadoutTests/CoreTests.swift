@@ -180,6 +180,24 @@ final class TOMLTests: XCTestCase {
 }
 
 final class WriterTests: XCTestCase {
+    func testALinkedFileStaysLinkedWhenEmptiedAndUndone() throws {
+        let f = try Fixture()
+        let target = f.root.appendingPathComponent("dotfiles/settings.local.json")
+        try f.writeJSON(target, ["enabledPlugins": ["x@m": true]])
+        let original = try Data(contentsOf: target)
+        let link = f.paths.claudeLocal(f.project)
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        try f.writer.editJSON(link, removeIfEmpty: true) { $0.removeValue(forKey: "enabledPlugins") }
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), target.path)
+        XCTAssertTrue(try f.settings(target).isEmpty)
+
+        try f.writer.undo(f.writer.finishChange())
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), target.path)
+        XCTAssertEqual(try Data(contentsOf: target), original)
+    }
+
     func testEditJSONAndUndoRestoresExactBytes() throws {
         let f = try Fixture()
         let original = "{ \"a\":1 }\n"

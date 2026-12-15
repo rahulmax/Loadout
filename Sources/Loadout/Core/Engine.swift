@@ -60,13 +60,14 @@ final class Engine {
                 Self.store(&json, "enabledPlugins", map.isEmpty ? nil : map)
             }
         case .claudeServer(let ref):
+            let others = otherServers(than: ref, scope: scope)
             // On by default still means on with the right login.
             let onAbove = try loader.claudeSettings(scope: scope).allowedAbove(ref)
-            let others = onAbove ? otherLogins(ref, project: project) : []
+            let logins = onAbove ? otherLogins(ref, project: project) : []
             try editLocal(project) { json in
-                Self.remove(&json, "allowedMcpServers", ref, forAllow: true)
-                Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
-                Self.deny(&json, names: others)
+                Self.remove(&json, "allowedMcpServers", ref, forAllow: true, others: others)
+                Self.remove(&json, "deniedMcpServers", ref, forAllow: false, others: others)
+                Self.deny(&json, names: logins)
             }
             try clearSlashDisable(ref.names, project: project)
         case .codexPlugin(let id):
@@ -107,13 +108,53 @@ final class Engine {
         if let value { json[key] = value } else { json.removeValue(forKey: key) }
     }
 
-    private static func remove(_ json: inout [String: Any], _ key: String, _ ref: ClaudeServerRef, forAllow: Bool) {
-        guard var list = json[key] as? [Any] else { return }
-        let before = list.count
-        list.removeAll { ($0 as? [String: Any]).map { ClaudeRules.entry($0, matches: ref, forAllow: forAllow) } ?? false }
-        guard list.count != before else { return }
+    /// Takes out the rules that match `ref`. A URL rule can be broad, like `https://*/*`,
+    /// and cover other services too: each of those gets a rule of its own in its place,
+    /// so switching one service never switches another.
+    private static func remove(
+        _ json: inout [String: Any], _ key: String, _ ref: ClaudeServerRef, forAllow: Bool,
+        others: () -> [ClaudeServerRef]
+    ) {
+        guard let list = json[key] as? [Any] else { return }
+        var kept: [Any] = []
+        var removed: [[String: Any]] = []
+        for item in list {
+            if let rule = item as? [String: Any], ClaudeRules.entry(rule, matches: ref, forAllow: forAllow) {
+                removed.append(rule)
+            } else {
+                kept.append(item)
+            }
+        }
+        guard !removed.isEmpty else { return }
+        let broad = removed.filter { $0["serverUrl"] != nil }
+        if !broad.isEmpty {
+            for other in others() where ClaudeRules.anyMatch(broad, other, forAllow: forAllow) {
+                guard !ClaudeRules.anyMatch(kept.compactMap { $0 as? [String: Any] }, other, forAllow: forAllow),
+                      let rule = (forAllow ? other.allowRule : other.denyRule)?.json,
+                      // A rule that also covers this service would undo the switch.
+                      !ClaudeRules.entry(rule, matches: ref, forAllow: forAllow) else { continue }
+                kept.append(rule)
+            }
+        }
         // Project lists go away when empty. The user allowlist stays: empty means default-off.
-        store(&json, key, list.isEmpty ? nil : list)
+        store(&json, key, kept.isEmpty ? nil : kept)
+    }
+
+    /// Every other Claude Code server in the scope, read only when a broad rule needs it.
+    private func otherServers(than ref: ClaudeServerRef, scope: Scope) -> () -> [ClaudeServerRef] {
+        var cached: [ClaudeServerRef]?
+        let loader = loader
+        return {
+            if let cached { return cached }
+            var seen: Set<String> = [ref.key]
+            var result: [ClaudeServerRef] = []
+            let items = (try? loader.load(scope: scope, counts: false).items[.claude]) ?? []
+            for control in items.flatMap({ $0.controls + $0.companions }) {
+                if case .claudeServer(let other) = control.target, seen.insert(other.key).inserted { result.append(other) }
+            }
+            cached = result
+            return result
+        }
     }
 
     private static func rules(_ json: [String: Any], _ key: String) -> [[String: Any]] {
@@ -144,20 +185,21 @@ final class Engine {
             try setClaudeServerDefault(ref, on: on, settings: settings)
             return
         }
-        let others = otherLogins(ref, project: project)
+        let logins = otherLogins(ref, project: project)
+        let others = otherServers(than: ref, scope: scope)
         try editLocal(project) { json in
             if on {
-                Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
-                Self.deny(&json, names: others)
+                Self.remove(&json, "deniedMcpServers", ref, forAllow: false, others: others)
+                Self.deny(&json, names: logins)
                 if settings.allowlistActive && !settings.allowedAbove(ref),
                    !ClaudeRules.anyMatch(Self.rules(json, "allowedMcpServers"), ref, forAllow: true),
                    let rule = ref.allowRule {
                     Self.append(&json, "allowedMcpServers", [rule.json])
                 }
             } else {
-                Self.remove(&json, "allowedMcpServers", ref, forAllow: true)
+                Self.remove(&json, "allowedMcpServers", ref, forAllow: true, others: others)
                 // One rule for the whole service replaces any that picked a login.
-                Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
+                Self.remove(&json, "deniedMcpServers", ref, forAllow: false, others: others)
                 Self.append(&json, "deniedMcpServers", [ref.denyRule.json])
             }
         }
@@ -262,6 +304,17 @@ final class Engine {
             entry = ["type": "http", "url": url]
         }
         try editServers(profile) { servers in if servers[name] == nil { servers[name] = entry } }
+        // A project that picked a login blocks the others by name, and the new entry has a
+        // name it doesn't know yet. Without this the project would connect both accounts.
+        for project in projectsPickingLogin(ref.key) {
+            try applyLogins(project: project, keys: [ref.key])
+        }
+    }
+
+    /// Projects with a login of their own for the service, or one from their client.
+    private func projectsPickingLogin(_ key: String) -> [String] {
+        let projects = Set(state.projectLogins.keys).union(state.projectClients.keys)
+        return projects.sorted().filter { state.login(key, project: $0) != nil && FileManager.default.fileExists(atPath: $0) }
     }
 
     func removeLoginEntry(_ name: String, in profile: Paths) throws {
@@ -290,14 +343,15 @@ final class Engine {
     }
 
     private func setClaudeServerDefault(_ ref: ClaudeServerRef, on: Bool, settings: ClaudeSettings) throws {
+        let others = otherServers(than: ref, scope: .allProjects)
         try editUser { json in
             if settings.hasUserAllowlist {
-                Self.remove(&json, "allowedMcpServers", ref, forAllow: true)
-                if on { Self.remove(&json, "deniedMcpServers", ref, forAllow: false) }
+                Self.remove(&json, "allowedMcpServers", ref, forAllow: true, others: others)
+                if on { Self.remove(&json, "deniedMcpServers", ref, forAllow: false, others: others) }
                 // Written even when it's empty. Without the key everything would be allowed.
                 Self.append(&json, "allowedMcpServers", on ? [ref.allowRule?.json].compactMap { $0 } : [])
             } else if on {
-                Self.remove(&json, "deniedMcpServers", ref, forAllow: false)
+                Self.remove(&json, "deniedMcpServers", ref, forAllow: false, others: others)
             } else {
                 if !ClaudeRules.anyMatch(Self.rules(json, "deniedMcpServers"), ref, forAllow: false) {
                     Self.append(&json, "deniedMcpServers", [ref.denyRule.json])

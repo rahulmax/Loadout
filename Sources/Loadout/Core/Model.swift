@@ -632,6 +632,15 @@ struct AppState: Codable {
     /// Entry name → what the user calls that login.
     var loginLabels: [String: LoginLabel] = [:]
     var dismissedHints: Set<String> = []
+    /// The file as this copy last read or wrote it. The app and the `loadout` command each
+    /// hold a copy, so a save keeps what this copy changed since and takes the rest from disk.
+    private var seen: Data?
+
+    enum CodingKeys: String, CodingKey {
+        case harnesses, presets, connectors, connectorStatus, profileStatus, connectedOnce, linkedProjects
+        case antigravityOff, migrationBackup, globalOffBackup, selectedProject, extraProjects, hiddenProjects
+        case clients, projectClients, projectLogins, loginLabels, dismissedHints
+    }
 
     init() {}
 
@@ -721,7 +730,10 @@ struct AppState: Codable {
         let fm = FileManager.default
         guard fm.fileExists(atPath: paths.stateFile.path) else { return (AppState(), nil) }
         let data = try? Data(contentsOf: paths.stateFile)
-        if let data, let state = try? JSONDecoder().decode(AppState.self, from: data) { return (state, nil) }
+        if let data, var state = try? JSONDecoder().decode(AppState.self, from: data) {
+            state.seen = data
+            return (state, nil)
+        }
         let copy = paths.stateFile.appendingPathExtension("bad")
         try? fm.removeItem(at: copy)
         try? fm.copyItem(at: paths.stateFile, to: copy)
@@ -761,11 +773,89 @@ struct AppState: Codable {
         return stat(a, &first) == 0 && stat(b, &second) == 0 && first.st_dev == second.st_dev && first.st_ino == second.st_ino
     }
 
-    func save(_ paths: Paths) throws {
+    mutating func save(_ paths: Paths) throws {
         try FileManager.default.createDirectory(at: paths.appSupport, withIntermediateDirectories: true)
+        try Self.locked(paths) {
+            var merged = self.merged(with: try? Data(contentsOf: paths.stateFile))
+            let data = try Self.encode(merged)
+            try data.write(to: paths.stateFile, options: .atomic)
+            merged.seen = data
+            self = merged
+        }
+    }
+
+    /// Puts `other`'s values back as a change of this copy's own, so the next save writes
+    /// them even over what this copy saved since.
+    mutating func reset(to other: AppState) {
+        let seen = seen
+        self = other
+        self.seen = seen
+    }
+
+    /// Takes in what another process saved since this copy last looked. Changes not yet
+    /// saved here stay.
+    mutating func refresh(_ paths: Paths) {
+        guard let disk = try? Data(contentsOf: paths.stateFile), disk != seen else { return }
+        var merged = merged(with: disk)
+        merged.seen = disk
+        self = merged
+    }
+
+    private static func encode(_ state: AppState) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(self).write(to: paths.stateFile, options: .atomic)
+        return try encoder.encode(state)
+    }
+
+    /// One save at a time across processes, so a read and its write can't straddle another's.
+    private static func locked(_ paths: Paths, _ work: () throws -> Void) throws {
+        let fd = open(paths.stateFile.appendingPathExtension("lock").path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return try work() }
+        defer { close(fd) }
+        flock(fd, LOCK_EX)
+        defer { flock(fd, LOCK_UN) }
+        try work()
+    }
+
+    /// Three-way merge: a field this copy changed since `seen` keeps its value here, any
+    /// other comes from disk. Maps merge key by key and lists of names item by item, so
+    /// two processes changing different projects both keep their change.
+    private func merged(with disk: Data?) -> AppState {
+        guard let disk, disk != seen,
+              let theirs = (try? JSONSerialization.jsonObject(with: disk)) as? [String: Any],
+              let mineData = try? Self.encode(self),
+              let mine = (try? JSONSerialization.jsonObject(with: mineData)) as? [String: Any] else { return self }
+        let baseData = seen ?? (try? Self.encode(AppState())) ?? Data()
+        let base = (try? JSONSerialization.jsonObject(with: baseData)) as? [String: Any] ?? [:]
+        guard let result = Self.merge(base, mine, theirs) as? [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: result),
+              let decoded = try? JSONDecoder().decode(AppState.self, from: data) else { return self }
+        return decoded
+    }
+
+    private static func same(_ a: Any?, _ b: Any?) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        return (a as? NSObject)?.isEqual(b) ?? false
+    }
+
+    private static func merge(_ base: Any?, _ mine: Any?, _ theirs: Any?) -> Any? {
+        if same(mine, base) { return theirs }
+        if same(theirs, base) || theirs == nil && base == nil { return mine }
+        if let mine = mine as? [String: Any], let theirs = theirs as? [String: Any] {
+            let base = base as? [String: Any] ?? [:]
+            var result = theirs
+            for key in Set(mine.keys).union(base.keys) {
+                result[key] = merge(base[key], mine[key], theirs[key])
+            }
+            return result
+        }
+        if let mine = mine as? [String], let theirs = theirs as? [String] {
+            let base = base as? [String] ?? []
+            let removed = Set(base).subtracting(mine)
+            let added = mine.filter { !base.contains($0) && !theirs.contains($0) }
+            return theirs.filter { !removed.contains($0) } + added
+        }
+        return mine
     }
 
     func manages(_ harness: Harness, paths: Paths) -> Bool {

@@ -115,9 +115,9 @@ final class ConfigWriter {
         var json = before
         mutate(&json)
         // Nothing to change means nothing to write, or to undo.
-        if NSDictionary(dictionary: before).isEqual(to: json), !json.isEmpty || !fileExists(url) { return }
+        if NSDictionary(dictionary: before).isEqual(to: json), !json.isEmpty || !fileExists(url) || isLink(url) { return }
         capture(url)
-        if json.isEmpty && removeIfEmpty {
+        if json.isEmpty && removeIfEmpty && !isLink(url) {
             try deleteFile(url)
         } else {
             try write(try encodeJSONObject(json), to: url)
@@ -156,7 +156,7 @@ final class ConfigWriter {
     func writeText(_ text: String, to url: URL, removeIfBlank: Bool = false) throws {
         try guardWritable(url)
         capture(url)
-        if removeIfBlank && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if removeIfBlank && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isLink(url) {
             try deleteFile(url)
         } else {
             try write(Data(text.utf8), to: url)
@@ -166,6 +166,12 @@ final class ConfigWriter {
     private func write(_ data: Data, to url: URL) throws {
         try atomicWrite(data, to: url)
         current.files[url]?.afterHash = sha(data)
+    }
+
+    /// A linked file, often from a dotfiles repo, is emptied instead of removed: removing
+    /// it would cut the link, and undo could only bring back a plain copy.
+    private func isLink(_ url: URL) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
     }
 
     private func deleteFile(_ url: URL) throws {

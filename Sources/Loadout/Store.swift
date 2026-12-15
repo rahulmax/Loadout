@@ -309,6 +309,8 @@ final class AppStore: ObservableObject {
     }
 
     func reload() {
+        // The `loadout` command saves state too, and the next save here mustn't undo it.
+        engine.state.refresh(paths)
         do {
             let loader = InventoryLoader(paths: paths, state: engine.state)
             if let client = selectedClient {
@@ -709,6 +711,7 @@ final class AppStore: ObservableObject {
     /// way through puts back whatever had already been written.
     @discardableResult
     private func perform(_ message: String, reaches sessions: Bool = true, _ work: () throws -> Void) -> Bool {
+        engine.state.refresh(paths)
         let before = engine.state
         if sessions && !readOnly { reloader.willChange() }
         do {
@@ -725,7 +728,7 @@ final class AppStore: ObservableObject {
         } catch {
             let partial = writer.finishChange()
             try? writer.undo(partial)
-            engine.state = before
+            engine.state.reset(to: before)
             saveState()
             reload()
             lastError = error.localizedDescription
