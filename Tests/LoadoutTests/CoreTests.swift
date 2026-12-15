@@ -1290,3 +1290,26 @@ final class AppStoreTests: XCTestCase {
         XCTAssertFalse(store.canMigrate, "Connectors aren't known yet, so switching could turn some off")
     }
 }
+
+final class FindTests: XCTestCase {
+    private let items = [
+        ToolItem(id: "figma@claude-plugins-official", kind: .plugin, name: "Figma", controls: []),
+        ToolItem(id: "figma", kind: .mcp, name: "Figma", controls: []),
+        ToolItem(id: "frontend-design@claude-plugins-official", kind: .plugin, name: "Frontend Design", controls: []),
+    ]
+
+    func testTwoWithOneNameListTheirIds() {
+        guard case .failure(.message(let text)) = LoadoutCommand.find("figma", in: items) else { return XCTFail("expected a choice") }
+        XCTAssertEqual(text, "figma could be figma (Figma MCP), figma@claude-plugins-official (Figma plugin). Use the id.")
+    }
+
+    func testTheIdPicksOne() throws {
+        let found = try LoadoutCommand.find("figma@claude-plugins-official", in: items).get()
+        XCTAssertEqual(found.kind, .plugin)
+    }
+
+    func testDifferentNamesStillAskForTheFullName() {
+        guard case .failure(.message(let text)) = LoadoutCommand.find("f", in: items.filter { $0.kind == .plugin }) else { return XCTFail("expected a choice") }
+        XCTAssertTrue(text.hasSuffix("Use the full name."), text)
+    }
+}

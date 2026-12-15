@@ -217,7 +217,15 @@ enum LoadoutCommand {
         let partial = exact.isEmpty ? items.filter { normalized($0.name).contains(wanted) } : exact
         if partial.count == 1 { return .success(partial[0]) }
         if partial.isEmpty { return .failure(.message("Nothing called \(name). Run loadout status to see the names.")) }
-        return .failure(.message("\(name) could be \(partial.map(\.name).sorted().joined(separator: ", ")). Use the full name."))
+        // Two with one name (a plugin and an MCP both called Figma): only the id tells them apart.
+        let names = partial.map(\.name)
+        guard Set(names.map(normalized)).count < names.count else {
+            return .failure(.message("\(name) could be \(names.sorted().joined(separator: ", ")). Use the full name."))
+        }
+        let choices = partial
+            .sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }
+            .map { "\($0.id) (\($0.name) \($0.kind == .plugin ? "plugin" : "MCP"))" }
+        return .failure(.message("\(name) could be \(choices.joined(separator: ", ")). Use the id."))
     }
 
     /// The path Claude Code keys a project by: what the shell's `pwd -P` gives, so
