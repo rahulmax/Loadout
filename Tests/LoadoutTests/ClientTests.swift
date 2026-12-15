@@ -763,6 +763,11 @@ final class LiveReloadTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(try f.inventory(.project(f.project)).items[.claude]?.first { $0.name == "Slack" }).on)
     }
 
+    func testProjectPathIsTheOneClaudeCodeUses() {
+        XCTAssertEqual(LoadoutCommand.realPath("/tmp"), "/private/tmp")
+        XCTAssertEqual(LoadoutCommand.realPath("/no/such/place/"), "/no/such/place")
+    }
+
     func testOtherToolsSessionsAreFoundByProgram() {
         func entry(_ args: String) -> ProcessList.Entry { .init(pid: 2, parent: 1, args: args) }
         XCTAssertEqual(OtherSessions.harness(of: entry("/opt/x/vendor/codex/codex --yolo")), .codex)

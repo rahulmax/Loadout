@@ -12,7 +12,7 @@ import Foundation
 enum ReloadAddon {
     static let marketplace = "loadout"
     static let pluginID = "loadout-reload@loadout"
-    static let version = "1.1.0"
+    static let version = "1.1.1"
     /// What sessions running an older add-on can't do: enable a server, refuse its tools.
     static let builtinsSince = "1.1.0"
 
@@ -117,6 +117,19 @@ enum ReloadAddon {
                 for (const { command, args } of request.run) {
                   if (!allowed(command, args)) continue
                   try {
+                    // A server that's back in the settings comes back by itself once the
+                    // session reads them, and isn't listed for /mcp enable until then.
+                    if (command === 'mcp' && args.startsWith('enable ')) {
+                      const name = args.slice('enable '.length)
+                      let listed = false
+                      for (let attempt = 0; attempt < 5 && !listed; attempt++) {
+                        const result = await $.mcp.connect(name)
+                        if (result.isConnected) break
+                        listed = result.reason !== 'unlisted' && result.reason !== 'failed'
+                        if (!listed) await $.clock.sleep(1000)
+                      }
+                      if ((await $.mcp.connect(name)).isConnected) continue
+                    }
                     await $.command.run({ command, args })
                   } catch (error) {
                     $.ui.log(`Loadout could not run /${command}: ${String(error)}`)

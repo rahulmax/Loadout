@@ -71,7 +71,7 @@ enum LoadoutCommand {
             if options.project != nil { return output.fail("Use --global or --project, not both.") }
             scope = .allProjects
         } else {
-            let folder = options.project.map { URL(fileURLWithPath: $0).standardizedFileURL.path } ?? sessionFolder(paths, processes())
+            let folder = options.project.map(realPath) ?? sessionFolder(paths, processes())
             guard FileManager.default.fileExists(atPath: folder) else { return output.fail("No folder at \(folder).") }
             scope = .project(folder)
         }
@@ -218,6 +218,15 @@ enum LoadoutCommand {
         if partial.count == 1 { return .success(partial[0]) }
         if partial.isEmpty { return .failure(.message("Nothing called \(name). Run loadout status to see the names.")) }
         return .failure(.message("\(name) could be \(partial.map(\.name).sorted().joined(separator: ", ")). Use the full name."))
+    }
+
+    /// The path Claude Code keys a project by: what the shell's `pwd -P` gives, so
+    /// `/tmp/x` is `/private/tmp/x`. Foundation's own tidying takes `/private` off.
+    static func realPath(_ path: String) -> String {
+        let absolute = URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)).path
+        guard let resolved = realpath(absolute, nil) else { return absolute }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     static func normalized(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
