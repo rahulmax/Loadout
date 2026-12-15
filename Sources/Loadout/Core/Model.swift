@@ -702,8 +702,15 @@ struct AppState: Codable {
         var url: String?
         var command: String?
         var args: [String]
+        /// The whole entry as it was in `.agents/mcp_config.json`. Missing from older versions.
+        var json: String?
 
         var definition: ServerDefinition { ServerDefinition(url: url, command: command, args: args) }
+
+        var entry: [String: Any]? {
+            guard let json else { return nil }
+            return (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+        }
     }
 
     private static let repairing = CodingUserInfoKey(rawValue: "repairing")!

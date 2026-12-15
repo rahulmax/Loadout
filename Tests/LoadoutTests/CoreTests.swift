@@ -704,6 +704,24 @@ final class AntigravityTests: XCTestCase {
         XCTAssertNotNil(servers?["alpha"])
     }
 
+    func testOffAndOnKeepTheWholeEntry() throws {
+        let f = try Fixture()
+        f.engine.state.harnesses["antigravity"] = true
+        let workspace = f.paths.antigravityWorkspace(f.project)
+        try f.writeJSON(workspace, ["mcpServers": ["alpha": ["serverUrl": "https://alpha.example/mcp", "includeTools": ["read"]]]])
+        let scope = Scope.project(f.project)
+
+        let on = try XCTUnwrap(try f.service("Alpha", scope).controls.first { $0.harness == .antigravity })
+        try f.engine.set(on, on: false, scope: scope)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.path))
+        let off = try XCTUnwrap(try f.service("Alpha", scope).controls.first { $0.harness == .antigravity })
+        try f.engine.set(off, on: true, scope: scope)
+
+        let servers = try f.settings(workspace)["mcpServers"] as? [String: [String: Any]]
+        XCTAssertEqual(servers?["alpha"]?["includeTools"] as? [String], ["read"])
+        XCTAssertEqual(servers?["alpha"]?["serverUrl"] as? String, "https://alpha.example/mcp")
+    }
+
     func testGlobalServerIsLockedInAProject() throws {
         let f = try Fixture()
         f.engine.state.harnesses["antigravity"] = true
@@ -849,6 +867,37 @@ final class SkillLinkTests: XCTestCase {
         let beta = try XCTUnwrap(try f.inventory(scope).skills.first { $0.key == "beta" })
         try f.engine.setSkill(beta, to: .on, scope: scope)
         XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("alpha/SKILL.md"), encoding: .utf8), "real alpha")
+    }
+
+    func testUndoLeavesARealFolderThatReplacedALink() throws {
+        let f = try linked()
+        let scope = Scope.project(f.project)
+        let alpha = try XCTUnwrap(try f.inventory(scope).skills.first { $0.key == "alpha" })
+        _ = f.writer.finishChange()
+        try f.engine.setSkill(alpha, to: .on, scope: scope)
+        let change = f.writer.finishChange()
+        let link = f.paths.agentSkills(f.project).appendingPathComponent("alpha")
+        try FileManager.default.removeItem(at: link)
+        try f.write(link.appendingPathComponent("SKILL.md"), "new work")
+
+        XCTAssertThrowsError(try f.writer.undo(change))
+        XCTAssertEqual(try String(contentsOf: link.appendingPathComponent("SKILL.md"), encoding: .utf8), "new work")
+    }
+
+    func testLinkFollowsAProjectSkillWithTheSameName() throws {
+        let f = try linked()
+        let scope = Scope.project(f.project)
+        let alpha = try XCTUnwrap(try f.inventory(scope).skills.first { $0.key == "alpha" })
+        try f.engine.setSkill(alpha, to: .on, scope: scope)
+        let link = f.paths.agentSkills(f.project).appendingPathComponent("alpha")
+        XCTAssertTrue(try FileManager.default.destinationOfSymbolicLink(atPath: link.path).hasSuffix("home/.claude/skills/alpha"))
+
+        try f.addSkill("alpha", under: f.paths.projectSkills(f.project))
+        try f.engine.syncSkillLinks(project: f.project)
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: link.path),
+            f.paths.projectSkills(f.project).appendingPathComponent("alpha").path
+        )
     }
 
     func testDefaultChangeReachesLinkedProjects() throws {

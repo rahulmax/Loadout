@@ -66,6 +66,8 @@ enum GlobalOff {
                 try engine.setSkills(group, to: state, scope: scope)
             }
         }
+        // Every project linked before gets its links matched to the new defaults, not only the kept ones.
+        try engine.syncLinkedProjects()
         engine.state.globalOffBackup = backup.path
         try engine.state.save(paths)
         return summary
@@ -118,6 +120,7 @@ enum GlobalOff {
                 }
             }
         }
+        try engine.syncLinkedProjects()
         engine.state.globalOffBackup = nil
         try engine.state.save(engine.paths)
     }

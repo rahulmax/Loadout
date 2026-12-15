@@ -419,6 +419,22 @@ final class GlobalOffTests: XCTestCase {
         XCTAssertNil(f.engine.state.globalOffBackup)
     }
 
+    func testLinkedProjectsOutsideTheKeptListLoseTheirLinks() throws {
+        let f = try fixture()
+        f.engine.state.harnesses["codex"] = true
+        let scope = Scope.project(f.project)
+        let skill = try XCTUnwrap(try f.inventory(scope).skills.first { $0.key == "drop-me" })
+        try f.engine.setSkill(skill, to: .on, scope: scope)
+        try FileManager.default.removeItem(at: f.paths.claudeLocal(f.project))
+        let link = f.paths.agentSkills(f.project).appendingPathComponent("drop-me")
+        XCTAssertNotNil(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path))
+
+        try _ = GlobalOff.apply(f.engine, keep: [], projects: [])
+        XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path))
+        try GlobalOff.restore(f.engine)
+        XCTAssertNotNil(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path), "Restore brings the link back")
+    }
+
     func testUndoPutsEveryFileBack() throws {
         let f = try fixture()
         let original = try Data(contentsOf: f.paths.claudeSettings)

@@ -68,6 +68,8 @@ final class ConfigWriter {
     fileprivate struct LinkChange {
         let url: URL
         let beforeDestination: String?
+        /// What Loadout left there. Undo only touches the path while it still holds this.
+        var afterDestination: String?
     }
 
     /// One user action, undoable as a unit.
@@ -206,15 +208,33 @@ final class ConfigWriter {
 
     // MARK: Symlinks
 
+    private enum PathState: Equatable {
+        case absent
+        case link(String)
+        /// A real file or folder, which Loadout never replaces or removes.
+        case other
+    }
+
+    private func pathState(_ url: URL) -> PathState {
+        if let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path) { return .link(destination) }
+        return FileManager.default.fileExists(atPath: url.path) ? .other : .absent
+    }
+
+    /// Creates or re-points a link. Anything at the path that isn't a link stays.
     func symlink(_ url: URL, to destination: URL) throws {
         try guardWritable(url)
         let fm = FileManager.default
+        let before = pathState(url)
+        if before == .other { throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: url.path]) }
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if current.links[url] == nil {
-            current.links[url] = LinkChange(url: url, beforeDestination: try? fm.destinationOfSymbolicLink(atPath: url.path))
+            var previous: String?
+            if case .link(let destination) = before { previous = destination }
+            current.links[url] = LinkChange(url: url, beforeDestination: previous)
         }
-        try? fm.removeItem(at: url)
+        if before != .absent { try fm.removeItem(at: url) }
         try fm.createSymbolicLink(at: url, withDestinationURL: destination)
+        current.links[url]?.afterDestination = try? fm.destinationOfSymbolicLink(atPath: url.path)
     }
 
     func removeSymlink(_ url: URL) throws {
@@ -224,6 +244,7 @@ final class ConfigWriter {
         if current.links[url] == nil {
             current.links[url] = LinkChange(url: url, beforeDestination: destination)
         }
+        current.links[url]?.afterDestination = nil
         try fm.removeItem(at: url)
         removeFolderIfEmpty(url.deletingLastPathComponent())
         removeFolderIfEmpty(url.deletingLastPathComponent().deletingLastPathComponent())
@@ -239,6 +260,11 @@ final class ConfigWriter {
             let now = try? Data(contentsOf: file.url)
             if sha(now) != file.afterHash { throw LoadoutError.changedElsewhere(file.url.lastPathComponent) }
         }
+        // A link replaced by a real folder, or pointed somewhere else, holds someone's work.
+        for link in change.links.values {
+            let expected: PathState = link.afterDestination.map { .link($0) } ?? .absent
+            if pathState(link.url) != expected { throw LoadoutError.changedElsewhere(link.url.lastPathComponent) }
+        }
         let fm = FileManager.default
         for file in change.files.values {
             if let before = file.before {
@@ -249,7 +275,7 @@ final class ConfigWriter {
             }
         }
         for link in change.links.values {
-            try? fm.removeItem(at: link.url)
+            if link.afterDestination != nil { try fm.removeItem(at: link.url) }
             if let destination = link.beforeDestination {
                 try fm.createDirectory(at: link.url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try fm.createSymbolicLink(atPath: link.url.path, withDestinationPath: destination)

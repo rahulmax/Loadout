@@ -503,19 +503,23 @@ final class Engine {
             return
         }
         guard let definition else { return }
+        // The whole entry is kept, so settings Loadout doesn't know, like `includeTools`, come back too.
+        let parked = state.antigravityOff[project]?[name]
+        var removed: [String: Any]?
         try editWorkspace(project) { servers in
             if on {
-                servers[name] = definition.antigravityJSON
+                servers[name] = parked?.entry ?? definition.antigravityJSON
             } else {
-                servers.removeValue(forKey: name)
+                removed = servers.removeValue(forKey: name) as? [String: Any]
             }
         }
         if on {
             state.antigravityOff[project]?.removeValue(forKey: name)
             if state.antigravityOff[project]?.isEmpty == true { state.antigravityOff.removeValue(forKey: project) }
-        } else {
+        } else if removed != nil || parked == nil {
             state.antigravityOff[project, default: [:]][name] = AppState.StoredDefinition(
-                url: definition.url, command: definition.command, args: definition.args
+                url: definition.url, command: definition.command, args: definition.args,
+                json: removed.flatMap { try? encodeJSONObject($0) }.map { String(decoding: $0, as: UTF8.self) }
             )
         }
         try state.save(paths)
@@ -618,10 +622,21 @@ final class Engine {
         // Compared by parent folder with symlinks resolved: /var and /private/var are one
         // place, and a skill folder may itself be a link into a dotfiles repo.
         let managedRoots = [paths.userSkills, paths.projectSkills(project)].map { $0.resolvingSymlinksInPath().path }
+        // A project skill wins over a user skill with the same name, as it does in Claude Code.
         let desired = Dictionary(
-            skills.filter { $0.state == .on }.map { ($0.key, $0.folder) },
-            uniquingKeysWith: { _, new in new }
-        )
+            skills.filter { $0.state == .on }.map { ($0.key, $0) },
+            uniquingKeysWith: { old, new in new.source == .project ? new : old }
+        ).mapValues(\.folder)
+
+        func target(_ destination: String) -> URL {
+            let url = destination.hasPrefix("/")
+                ? URL(fileURLWithPath: destination)
+                : dir.appendingPathComponent(destination)
+            return url.standardizedFileURL
+        }
+        func isManaged(_ destination: String) -> Bool {
+            managedRoots.contains(target(destination).deletingLastPathComponent().resolvingSymlinksInPath().path)
+        }
 
         var existing: [String: String] = [:]
         for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
@@ -629,15 +644,19 @@ final class Engine {
                 existing[name] = destination
             }
         }
-        for (name, destination) in existing where desired[name] == nil {
-            let parent = URL(fileURLWithPath: destination).deletingLastPathComponent().resolvingSymlinksInPath().path
-            guard managedRoots.contains(parent) else { continue }
+        for (name, destination) in existing where desired[name] == nil && isManaged(destination) {
             try writer.removeSymlink(dir.appendingPathComponent(name))
         }
-        for (name, folder) in desired where existing[name] == nil {
+        for (name, folder) in desired {
             let link = dir.appendingPathComponent(name)
-            // A real folder with this name belongs to the repo. Leave it.
-            if fm.fileExists(atPath: link.path) { continue }
+            if let destination = existing[name] {
+                // Loadout's own link follows the skill to its new folder. Other people's stay.
+                guard isManaged(destination),
+                      target(destination).resolvingSymlinksInPath() != folder.resolvingSymlinksInPath() else { continue }
+            } else if fm.fileExists(atPath: link.path) {
+                // A real folder with this name belongs to the repo. Leave it.
+                continue
+            }
             try writer.symlink(link, to: folder)
             GitExclude.exclude(".agents/skills/\(name)", in: paths.folder(project))
         }
@@ -647,7 +666,7 @@ final class Engine {
         }
     }
 
-    private func syncLinkedProjects() throws {
+    func syncLinkedProjects() throws {
         let fm = FileManager.default
         for project in state.linkedProjects where fm.fileExists(atPath: project) {
             try syncSkillLinks(project: project)
