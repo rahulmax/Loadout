@@ -261,14 +261,14 @@ final class ProfileTests: XCTestCase {
         try sync("stranger", "not-mine")
 
         let scope = Scope.project(f.project)
-        let here = try f.inventory(scope).items[.claude] ?? []
+        let here = try f.inventory(scope).items[.claude]?.listed ?? []
         XCTAssertEqual(here.map(\.id), ["claude.plugin.table-design@synced"])
         XCTAssertTrue(here[0].on, "Claude Code loads these unless they're switched off")
-        XCTAssertEqual(try f.inventory(.allProjects).items[.claude]?.count, 2, "The global switch covers every login")
+        XCTAssertEqual(try f.inventory(.allProjects).items[.claude]?.listed.count, 2, "The global switch covers every login")
 
         try f.engine.setItem(here[0], on: false, scope: .allProjects)
         XCTAssertEqual(try f.settings(f.paths.claudeSettings)["enabledPlugins"] as? [String: Bool], ["table-design@synced": false])
-        XCTAssertFalse(try XCTUnwrap(f.inventory(scope).items[.claude]?.first).on)
+        XCTAssertFalse(try XCTUnwrap(f.inventory(scope).items[.claude]?.listed.first).on)
     }
 
     func testProjectReadsTheLoginItWasLastOpenedWith() throws {
@@ -281,9 +281,9 @@ final class ProfileTests: XCTestCase {
         let work = try XCTUnwrap(f.paths.otherProfiles.first)
         try use(f, f.paths, at: Date(timeIntervalSince1970: 100))
         try use(f, f.paths.using(work), at: Date(timeIntervalSince1970: 200))
-        XCTAssertEqual(try f.inventory(.project(f.project)).items[.claude]?.map(\.name), ["Beta"])
+        XCTAssertEqual(try f.inventory(.project(f.project)).items[.claude]?.listed.map(\.name), ["Beta"])
         try use(f, f.paths, at: Date(timeIntervalSince1970: 300))
-        XCTAssertEqual(try f.inventory(.project(f.project)).items[.claude]?.map(\.name), ["Alpha"])
+        XCTAssertEqual(try f.inventory(.project(f.project)).items[.claude]?.listed.map(\.name), ["Alpha"])
     }
 
     func testOpenSessionsSkipDeadOnes() throws {
@@ -315,7 +315,7 @@ final class RowTests: XCTestCase {
         try f.addPlugin("vercel@m", server: ["url": "https://mcp.vercel.com"])
         try f.writeJSON(f.paths.claudeSettings, ["allowedMcpServers": [], "enabledPlugins": ["vercel@m": false]])
         let scope = Scope.project(f.project)
-        XCTAssertEqual(try f.inventory(scope).items[.claude]?.map(\.kind), [.plugin], "Its server isn't a row of its own")
+        XCTAssertEqual(try f.inventory(scope).items[.claude]?.listed.map(\.kind), [.plugin], "Its server isn't a row of its own")
         try f.engine.setItem(try f.item("Vercel", scope), on: true, scope: scope)
         let on = try f.item("Vercel", scope)
         XCTAssertTrue(on.on)
@@ -455,7 +455,7 @@ final class ReloadTests: XCTestCase {
     func testAddonStaysOutOfTheList() throws {
         let f = try Fixture()
         try f.addPlugin(ReloadAddon.pluginID)
-        XCTAssertEqual(try f.inventory(.allProjects).items[.claude], [])
+        XCTAssertEqual(try f.inventory(.allProjects).items[.claude]?.listed, [])
     }
 }
 
@@ -530,5 +530,74 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(f.paths.lastUsed("/p/app"), started)
         XCTAssertEqual(f.paths.lastActive("/p/app"), written)
         XCTAssertNil(f.paths.lastActive("/p/none"))
+    }
+}
+
+extension Array where Element == ToolItem {
+    /// Without computer use and Chrome, which every Claude list has.
+    var listed: [ToolItem] { filter { !$0.isBuiltin } }
+}
+
+final class BuiltinServerTests: XCTestCase {
+    private func row(_ f: Fixture, _ builtin: ClaudeBuiltin, _ scope: Scope) throws -> ToolItem {
+        try XCTUnwrap((try f.inventory(scope).items[.claude] ?? []).first { $0.id == "claude.builtin.\(builtin.rawValue)" })
+    }
+
+    private func entry(_ f: Fixture) throws -> [String: Any] {
+        try (f.settings(f.paths.claudeJson)["projects"] as? [String: [String: Any]])?[f.project] ?? [:]
+    }
+
+    func testComputerUseIsSwitchedPerProject() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, ["projects": [f.project: ["disabledMcpServers": ["computer-use", "other"], "keep": 1]]])
+        try f.writeJSON(f.paths.claudeSettings, ["allowedMcpServers": []])
+        let scope = Scope.project(f.project)
+        XCTAssertNotNil(try row(f, .computerUse, .allProjects).lock, "There's no switch for every project")
+        XCTAssertFalse(try row(f, .computerUse, scope).on)
+
+        try f.engine.setItem(try row(f, .computerUse, scope), on: true, scope: scope)
+        let change = f.writer.finishChange()
+        XCTAssertTrue(try row(f, .computerUse, scope).on)
+        XCTAssertEqual(try entry(f)["enabledMcpServers"] as? [String], ["computer-use"])
+        XCTAssertEqual(try entry(f)["disabledMcpServers"] as? [String], ["other"])
+        XCTAssertEqual(try entry(f)["keep"] as? Int, 1)
+        let local = try f.settings(f.paths.claudeLocal(f.project))
+        XCTAssertEqual(local["allowedMcpServers"] as? [[String: String]], [["serverName": "computer-use"]])
+        XCTAssertEqual(ProjectCount(try f.inventory(scope), global: try f.inventory(.allProjects).loadedIDs).added(to: nil), 1)
+
+        try f.writer.undo(change)
+        XCTAssertFalse(try row(f, .computerUse, scope).on)
+        XCTAssertEqual(try Set(entry(f)["disabledMcpServers"] as? [String] ?? []), ["computer-use", "other"])
+
+        try f.engine.setItem(try row(f, .computerUse, scope), on: true, scope: scope)
+        try f.engine.resetItem(try row(f, .computerUse, scope), scope: scope)
+        XCTAssertFalse(try row(f, .computerUse, scope).on)
+        XCTAssertEqual(try entry(f)["enabledMcpServers"] as? [String], [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.paths.claudeLocal(f.project).path))
+    }
+
+    func testChromeIsOneSwitchThatAProjectCanOnlyTurnOff() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, ["other": true])
+        let scope = Scope.project(f.project)
+        XCTAssertFalse(try row(f, .chrome, .allProjects).on)
+        XCTAssertNotNil(try row(f, .chrome, scope).lock, "A project can't turn it on")
+
+        try f.engine.setItem(try row(f, .chrome, .allProjects), on: true, scope: .allProjects)
+        let global = try f.settings(f.paths.claudeJson)
+        XCTAssertEqual(global[ClaudeBuiltin.chromeDefaultKey] as? Bool, true)
+        XCTAssertEqual(global["other"] as? Bool, true)
+        XCTAssertTrue(try row(f, .chrome, scope).on)
+        XCTAssertNil(try row(f, .chrome, scope).lock)
+
+        try f.engine.setItem(try row(f, .chrome, scope), on: false, scope: scope)
+        XCTAssertFalse(try row(f, .chrome, scope).on)
+        XCTAssertTrue(try row(f, .chrome, .allProjects).on)
+        let local = try f.settings(f.paths.claudeLocal(f.project))
+        XCTAssertEqual(local["deniedMcpServers"] as? [[String: String]], [["serverName": "claude-in-chrome"]])
+
+        try f.engine.resetItem(try row(f, .chrome, scope), scope: scope)
+        XCTAssertTrue(try row(f, .chrome, scope).on)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.paths.claudeLocal(f.project).path))
     }
 }

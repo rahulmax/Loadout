@@ -275,7 +275,7 @@ struct Icon: View {
     ]
     private static let google = ["drive", "calendar", "docs", "sheets", "slides"]
     private static let words: [(String, String)] = [
-        ("browser", "mouse-pointer-click"), ("computer", "mouse-pointer-click"), ("playwright", "globe"),
+        ("browser", "mouse-pointer-click"), ("computer", "monitor"), ("playwright", "globe"),
         ("scrapling", "globe"), ("web", "globe"), ("page", "globe"), ("site", "globe"), ("mcp", "plug"),
         ("teams", "message-square"), ("chat", "message-square"), ("outlook", "message-square"),
         ("quant", "chart-line"), ("jnaara", "chart-line"), ("chart", "chart-line"), ("visualize", "chart-line"),
@@ -290,6 +290,7 @@ struct Icon: View {
     /// The icon for a plugin, an MCP or a skill, from its name.
     static func name(for title: String, fallback: String) -> String {
         let lower = title.lowercased()
+        if lower == "claude in chrome" { return "lucide-chromium" }
         let parts = lower.split { !$0.isLetter && !$0.isNumber }.map(String.init)
         if parts.contains("google"), let product = google.first(where: parts.contains) { return "brand-google\(product)" }
         if let brand = brands.first(where: parts.contains) { return "brand-\(brand)" }

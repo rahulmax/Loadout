@@ -23,6 +23,8 @@ struct ToolItem: Identifiable, Hashable {
     var lock: ControlLock? { controls.allSatisfy { $0.lock != nil } ? controls.first?.lock : nil }
     var setHere: Bool { controls.contains(where: \.setHere) }
     var hosts: String { controls.compactMap { $0.definition?.summary }.joined(separator: " ") }
+    /// Computer use or Claude in Chrome.
+    var isBuiltin: Bool { controls.contains { if case .claudeBuiltin = $0.target { return true } else { return false } } }
 }
 
 /// Something about a row that needs the user.
@@ -142,6 +144,9 @@ extension ToolItem {
                 name: "\(titleCase(name)), \(group.count) servers",
                 detail: group.compactMap(serverName).sorted().joined(separator: ", "), controls: group
             )
+        }
+        if case .claudeBuiltin(let builtin) = first.target {
+            return ToolItem(id: first.id, kind: .mcp, name: builtin.title, detail: first.detail ?? "", controls: group)
         }
         guard case .claudeServer(let ref) = first.target else {
             return ToolItem(

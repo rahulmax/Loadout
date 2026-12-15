@@ -342,6 +342,18 @@ enum ControlTarget: Hashable {
     case antigravityServer(name: String, definition: ServerDefinition?, definedGlobally: Bool)
     /// Cursor keeps server on/off in its app state, so Loadout can only list these.
     case cursorServer(String)
+    case claudeBuiltin(ClaudeBuiltin)
+}
+
+/// Servers that come with Claude Code. Neither is in a config file until it's switched.
+enum ClaudeBuiltin: String, CaseIterable, Hashable {
+    /// Off by default. `/mcp` turns it on one project at a time, in `~/.claude.json`.
+    case computerUse = "computer-use"
+    /// One switch for every project, which a project can only turn off, with a deny rule.
+    case chrome = "claude-in-chrome"
+
+    var title: String { self == .computerUse ? "Computer use" : "Claude in Chrome" }
+    static let chromeDefaultKey = "claudeInChromeDefaultEnabled"
 }
 
 /// Why a switch can't be used, and what would fix it.
@@ -529,6 +541,7 @@ struct ToolCounts: Equatable {
             switch control.kind {
             case "Plugin": plugins += 1
             case "claude.ai", "Connector": connectors += 1
+            case "Built-in": break
             default: servers += 1
             }
         }

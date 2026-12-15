@@ -30,7 +30,9 @@ enum GlobalOff {
             var plugins = json["enabledPlugins"] as? [String: Any] ?? [:]
             var skills = json["skillOverrides"] as? [String: Any] ?? [:]
             var allow: [[String: Any]] = []
-            for item in global.items[.claude] ?? [] {
+            // Built-in servers aren't in settings.json. Computer use is never on everywhere,
+            // and Chrome keeps its own switch.
+            for item in global.items[.claude] ?? [] where !item.isBuiltin {
                 let stays = keep.contains(item.id)
                 if item.on && !stays { summary.turnedOff += 1 }
                 for control in item.controls + item.companions {
@@ -56,7 +58,7 @@ enum GlobalOff {
 
         for (project, inventory) in kept {
             let scope = Scope.project(project)
-            for item in inventory.items[.claude] ?? [] where item.on && !keep.contains(item.id) {
+            for item in inventory.items[.claude] ?? [] where item.on && !item.isBuiltin && !keep.contains(item.id) {
                 try engine.setItem(item, on: true, scope: scope)
             }
             let skills = inventory.skills.filter { $0.source == .user && $0.state != .off && !keep.contains("skill.\($0.key)") }

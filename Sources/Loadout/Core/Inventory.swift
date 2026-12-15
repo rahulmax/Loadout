@@ -278,7 +278,9 @@ struct InventoryLoader {
             .flatMap { byHarness[$0] ?? [] }
         let skills = loadSkills(scope: scope, settings: settings, counts: counts)
 
-        var services = Self.group(controls, pluginSkills: skillsByKey)
+        // Built-in servers are rows of their own, never part of another service.
+        let grouped = controls.filter { if case .claudeBuiltin = $0.target { return false } else { return true } }
+        var services = Self.group(grouped, pluginSkills: skillsByKey)
         services = addMissingHarnesses(services, scope: scope)
         if scope == .allProjects && counts { fillProjectCounts(&services) }
 
@@ -585,7 +587,57 @@ struct InventoryLoader {
                 liveNames: live
             ))
         }
-        return controls
+        return controls + builtinControls(scope: scope, settings: settings, claude: claude)
+    }
+
+    private func builtinControls(scope: Scope, settings: ClaudeSettings, claude: [String: Any]) -> [Control] {
+        func denies(_ file: [String: Any], _ builtin: ClaudeBuiltin) -> Bool {
+            (file["deniedMcpServers"] as? [Any] ?? []).contains { ($0 as? [String: Any])?["serverName"] as? String == builtin.rawValue }
+        }
+        func blocked(_ builtin: ClaudeBuiltin) -> ControlLock? {
+            if denies(settings.shared, builtin) {
+                return ControlLock(reason: "Blocked by this repo’s .claude/settings.json. Edit that file to change it.")
+            }
+            if denies(settings.user, builtin) {
+                return ControlLock(reason: "Blocked in every project by deniedMcpServers in ~/.claude/settings.json. Remove it there first.")
+            }
+            return nil
+        }
+        let project = scope.projectPath
+        let entry = project.flatMap { (claude["projects"] as? [String: [String: Any]])?[$0] } ?? [:]
+
+        let computer = ClaudeBuiltin.computerUse
+        let enabled = (entry["enabledMcpServers"] as? [String] ?? []).contains(computer.rawValue)
+        let disabled = (entry["disabledMcpServers"] as? [String] ?? []).contains(computer.rawValue)
+        let computerLock = project == nil
+            ? ControlLock(reason: "Claude Code turns this on one project at a time. Open a project to turn it on there.")
+            : blocked(computer)
+
+        let chrome = ClaudeBuiltin.chrome
+        let everywhere = claude[ClaudeBuiltin.chromeDefaultKey] as? Bool ?? false
+        let chromeLock = blocked(chrome) ?? (project != nil && !everywhere
+            ? ControlLock(reason: "Off in every project. Turn it on in Global first: a project can turn it off, but not on.")
+            : nil)
+        let hasExtension = claude["cachedChromeExtensionInstalled"] as? Bool
+
+        return [
+            Control(
+                id: "claude.builtin.\(computer.rawValue)", harness: .claude, label: "Built into Claude Code",
+                target: .claudeBuiltin(computer),
+                on: project != nil && enabled && !disabled && !denies(settings.local, computer) && blocked(computer) == nil,
+                setUp: true, setHere: project != nil && (enabled || denies(settings.local, computer)),
+                lock: computerLock, groupKeys: ["name:\(computer.rawValue)"], kind: "Built-in",
+                detail: "Lets Claude see the screen and use apps on this Mac."
+            ),
+            Control(
+                id: "claude.builtin.\(chrome.rawValue)", harness: .claude, label: "Built into Claude Code",
+                target: .claudeBuiltin(chrome),
+                on: everywhere && !denies(settings.local, chrome) && blocked(chrome) == nil,
+                setUp: true, setHere: project != nil && denies(settings.local, chrome),
+                lock: chromeLock, groupKeys: ["name:\(chrome.rawValue)"], kind: "Built-in",
+                detail: hasExtension == false ? "Needs the Claude extension in Chrome." : "Lets Claude use Chrome, signed in as you."
+            ),
+        ]
     }
 
     private func claudeLock(_ ref: ClaudeServerRef, scope: Scope, settings: ClaudeSettings) -> ControlLock? {

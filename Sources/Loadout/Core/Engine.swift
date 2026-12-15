@@ -43,6 +43,8 @@ final class Engine {
             try setCodexServer(name, definition: definition, definedGlobally: definedGlobally, on: on, scope: scope)
         case .antigravityServer(let name, let definition, _):
             try setAntigravity(name, definition: definition, on: on, scope: scope)
+        case .claudeBuiltin(let builtin):
+            try setBuiltin(builtin, on: on, scope: scope)
         case .cursorServer:
             break
         }
@@ -82,6 +84,9 @@ final class Engine {
             state.antigravityOff[project]?.removeValue(forKey: name)
             if state.antigravityOff[project]?.isEmpty == true { state.antigravityOff.removeValue(forKey: project) }
             try state.save(paths)
+        case .claudeBuiltin(let builtin):
+            // Computer use starts off, and Chrome follows the global switch.
+            try setBuiltin(builtin, on: builtin == .chrome, scope: scope)
         case .cursorServer:
             break
         }
@@ -319,13 +324,74 @@ final class Engine {
     }
 
     private static func updateSlashList(_ json: inout [String: Any], project: String, _ change: (inout [String]) -> Void) {
+        updateProjectList(&json, project: project, key: "disabledMcpServers", change)
+    }
+
+    private static func updateProjectList(_ json: inout [String: Any], project: String, key: String, _ change: (inout [String]) -> Void) {
         var projects = json["projects"] as? [String: Any] ?? [:]
         var entry = projects[project] as? [String: Any] ?? [:]
-        var list = entry["disabledMcpServers"] as? [String] ?? []
+        var list = entry[key] as? [String] ?? []
         change(&list)
-        entry["disabledMcpServers"] = list
+        entry[key] = list
         projects[project] = entry
         json["projects"] = projects
+    }
+
+    // MARK: Built-in servers
+
+    private func setBuiltin(_ builtin: ClaudeBuiltin, on: Bool, scope: Scope) throws {
+        let name = builtin.rawValue
+        let rule: [String: Any] = ["serverName": name]
+        func matches(_ entry: Any) -> Bool { (entry as? [String: Any])?["serverName"] as? String == name }
+        func drop(_ json: inout [String: Any], _ key: String) {
+            guard var list = json[key] as? [Any] else { return }
+            list.removeAll(where: matches)
+            Self.store(&json, key, list.isEmpty ? nil : list)
+        }
+        switch (builtin, scope.projectPath) {
+        case (.computerUse, nil):
+            return
+        case (.computerUse, let project?):
+            let file = paths.forProject(project).claudeJson
+            try setInProjectList(file, project: project, key: "enabledMcpServers", name: name, present: on)
+            if on { try setInProjectList(file, project: project, key: "disabledMcpServers", name: name, present: false) }
+            // Whether the allowlist covers built-in servers isn't documented, so an allowed
+            // project says so too.
+            let allowlist = try loader.claudeSettings(scope: scope).allowlistActive
+            try editLocal(project) { json in
+                drop(&json, "deniedMcpServers")
+                drop(&json, "allowedMcpServers")
+                if on && allowlist { Self.append(&json, "allowedMcpServers", [rule]) }
+            }
+        case (.chrome, nil):
+            for profile in paths.allProfilePaths {
+                guard let json = try? readJSONObject(profile.claudeJson) else { continue }
+                let old = json[ClaudeBuiltin.chromeDefaultKey] as? Bool
+                guard old != on else { continue }
+                try writer.editJSONTargeted(profile.claudeJson, { $0[ClaudeBuiltin.chromeDefaultKey] = on }, inverse: { json in
+                    Self.store(&json, ClaudeBuiltin.chromeDefaultKey, old)
+                })
+            }
+        case (.chrome, let project?):
+            try editLocal(project) { json in
+                drop(&json, "deniedMcpServers")
+                if !on { Self.append(&json, "deniedMcpServers", [rule]) }
+            }
+        }
+    }
+
+    /// `~/.claude.json` is rewritten by running sessions, so this changes one name in one
+    /// list, and undo changes it back.
+    private func setInProjectList(_ file: URL, project: String, key: String, name: String, present: Bool) throws {
+        let entry = ((try? readJSONObject(file))?["projects"] as? [String: [String: Any]])?[project]
+        guard (entry?[key] as? [String] ?? []).contains(name) != present else { return }
+        func change(_ json: inout [String: Any], _ add: Bool) {
+            Self.updateProjectList(&json, project: project, key: key) { list in
+                list.removeAll { $0 == name }
+                if add { list.append(name) }
+            }
+        }
+        try writer.editJSONTargeted(file, { change(&$0, present) }, inverse: { change(&$0, !present) })
     }
 
     // MARK: Codex

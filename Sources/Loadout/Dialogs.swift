@@ -375,7 +375,7 @@ private struct ToolChecklist: View {
     }
 
     private var groups: [(String, [Entry])] {
-        let items = (store.inventory.items[.claude] ?? []).filter { !$0.dormant || $0.on }
+        let items = (store.inventory.items[.claude] ?? []).filter { (!$0.dormant || $0.on) && !$0.isBuiltin }
         func entries(_ kind: ToolItem.Kind, _ fallback: String) -> [Entry] {
             items.filter { $0.kind == kind }.map { Entry(id: $0.id, name: $0.name, icon: Icon.name(for: $0.name, fallback: fallback)) }
         }
