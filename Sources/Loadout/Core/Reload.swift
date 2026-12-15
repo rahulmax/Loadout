@@ -12,7 +12,7 @@ import Foundation
 enum ReloadAddon {
     static let marketplace = "loadout"
     static let pluginID = "loadout-reload@loadout"
-    static let version = "1.1.1"
+    static let version = "1.1.2"
     /// What sessions running an older add-on can't do: enable a server, refuse its tools.
     static let builtinsSince = "1.1.0"
 
@@ -119,16 +119,14 @@ enum ReloadAddon {
                   try {
                     // A server that's back in the settings comes back by itself once the
                     // session reads them, and isn't listed for /mcp enable until then.
-                    if (command === 'mcp' && args.startsWith('enable ')) {
-                      const name = args.slice('enable '.length)
-                      let listed = false
-                      for (let attempt = 0; attempt < 5 && !listed; attempt++) {
-                        const result = await $.mcp.connect(name)
-                        if (result.isConnected) break
-                        listed = result.reason !== 'unlisted' && result.reason !== 'failed'
-                        if (!listed) await $.clock.sleep(1000)
+                    // Chrome does; computer use never comes back without /mcp enable.
+                    if (command === 'mcp' && args === 'enable claude-in-chrome') {
+                      let back = false
+                      for (let attempt = 0; attempt < 8 && !back; attempt++) {
+                        back = (await $.mcp.connect('claude-in-chrome')).isConnected
+                        if (!back) await $.clock.sleep(1000)
                       }
-                      if ((await $.mcp.connect(name)).isConnected) continue
+                      if (back) continue
                     }
                     await $.command.run({ command, args })
                   } catch (error) {
