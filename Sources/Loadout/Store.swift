@@ -106,14 +106,41 @@ struct ProjectCount: Equatable {
     let total: Int
     /// What Global doesn't already turn on, as row ids.
     let own: Set<String>
+    /// What Global turns on and this project turns off itself. Something its Claude login
+    /// doesn't have isn't a choice, so it isn't here.
+    let off: Set<String>
+    /// Row id → name, for the rows in either.
+    let names: [String: String]
 
     init(_ inventory: Inventory, global: Set<String>) {
+        let chosen = Set((inventory.items[.claude] ?? []).filter(\.setHere).map(\.id))
+            .union(inventory.skills.filter(\.setHere).map { "skill.\($0.key)" })
+        // A project can't turn Chrome on, so where it's on that's its Claude login, not a choice.
+        let chrome = "claude.builtin.\(ClaudeBuiltin.chrome.rawValue)"
+        let own = inventory.loadedIDs.subtracting(global).subtracting([chrome])
+        let off = global.subtracting(inventory.loadedIDs).intersection(chosen)
+        var names: [String: String] = [:]
+        for item in inventory.items[.claude] ?? [] { names[item.id] = item.name }
+        for skill in inventory.skills { names["skill.\(skill.key)"] = skill.key }
         total = inventory.onCount
-        own = inventory.loadedIDs.subtracting(global)
+        self.own = own
+        self.off = off
+        self.names = names.filter { own.contains($0.key) || off.contains($0.key) }
     }
 
-    /// How many it has beyond Global and its client's usual tools.
-    func added(to client: Client?) -> Int { own.subtracting(client?.usual ?? []).count }
+    /// What it has beyond Global and its client's usual tools.
+    func addedIDs(to client: Client?) -> Set<String> { own.subtracting(client?.usual ?? []) }
+    func added(to client: Client?) -> Int { addedIDs(to: client).count }
+
+    /// "+2 −1", or nil when it's just Global.
+    func badge(_ client: Client?) -> String? {
+        let parts = [added(to: client) > 0 ? "+\(added(to: client))" : nil, off.isEmpty ? nil : "−\(off.count)"].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    func list(_ ids: Set<String>) -> String {
+        ids.map { names[$0] ?? $0 }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.joined(separator: ", ")
+    }
 }
 
 struct MenuBarInfo: Equatable {

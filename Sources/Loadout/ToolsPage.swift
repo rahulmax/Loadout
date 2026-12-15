@@ -340,6 +340,8 @@ struct ToolRow: View {
                 .accessibilityLabel("\(item.name) login: \(login.chip)")
         } else if item.on, store.isGlobal(item.id) {
             Tag(text: "Global").help("On in every project")
+        } else if !item.on, store.isGlobal(item.id), item.setHere || item.lock != nil {
+            OffHereTag(canFollow: item.setHere && item.lock == nil, reason: item.lock?.reason) { store.reset(item) }
         } else if item.on, let login = item.login, login.isFixed {
             Tag(text: "Claude login").help("This connector uses the Claude account you start Claude Code with")
         }
@@ -389,6 +391,9 @@ struct SkillRow: View {
             focused: store.cursor == id
         ) {
             if skill.state.loads, store.isGlobal(id) { Tag(text: "Global").help("On in every project") }
+            if !skill.state.loads, store.isGlobal(id), skill.setHere {
+                OffHereTag(canFollow: skill.setHere, reason: nil) { store.resetSkill(skill) }
+            }
             SkillSegments(skill: skill) { store.setSkill(skill, to: $0) }
         }
         .help("\(skill.key)\n\(skill.detail)")
@@ -552,5 +557,23 @@ private struct LoginOptionRow<Trailing: View>: View {
                 .fill(selected ? Theme.rowOn : hovering ? Theme.hover : .clear)
         )
         .onHover { hovering = $0 }
+    }
+}
+
+/// Global has it on and this project turns it off. Clicking goes back to Global.
+private struct OffHereTag: View {
+    let canFollow: Bool
+    let reason: String?
+    let follow: () -> Void
+
+    var body: some View {
+        if canFollow {
+            Button(action: follow) { Tag(text: "Off here") }
+                .buttonStyle(PressableButtonStyle())
+                .help("On in Global, off in this project. Click to follow Global again.")
+                .accessibilityLabel("Off here. Follow Global")
+        } else {
+            Tag(text: "Off here").help(["On in Global, off in this project.", reason].compactMap { $0 }.joined(separator: " "))
+        }
     }
 }

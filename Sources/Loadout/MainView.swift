@@ -478,14 +478,17 @@ private struct Sidebar: View {
     }
 
     private func projectRow(_ project: KnownProject, _ client: Client?) -> some View {
-        let added = store.counts[project.path]?.added(to: client) ?? 0
+        let count = store.counts[project.path]
         let base = client.map { $0.usual.isEmpty ? "Global" : "Global and \($0.name)" } ?? "Global"
+        var notes: [String] = []
+        if let count, count.added(to: client) > 0 { notes.append("On here, on top of \(base): \(count.list(count.addedIDs(to: client)))") }
+        if let count, !count.off.isEmpty { notes.append("Off here, though Global has it on: \(count.list(count.off))") }
         return SidebarRow(
             title: project.name, icon: "lucide-folder",
-            badge: added > 0 ? "+\(added)" : nil, badgeLabel: "\(added) more than \(base)",
+            badge: count?.badge(client), badgeLabel: notes.joined(separator: ". "),
             selected: store.page == .project(project.path), child: true
         ) { store.open(.project(project.path)) }
-        .help(added > 0 ? "\(project.displayPath)\n\(added) on here, on top of \(base)" : project.displayPath)
+        .help(([project.displayPath] + notes).joined(separator: "\n"))
         .contextMenu {
             Menu("Client") {
                 ForEach(store.state.clients) { client in

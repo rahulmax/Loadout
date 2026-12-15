@@ -271,6 +271,20 @@ final class ProfileTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(f.inventory(scope).items[.claude]?.listed.first).on)
     }
 
+    func testChromeIsOnInGlobalOnlyWhenEveryLoginHasIt() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, [ClaudeBuiltin.chromeDefaultKey: true])
+        try addProfile(f, ".claude-work", json: [:])
+        func chrome() throws -> ToolItem {
+            try XCTUnwrap((try f.inventory(.allProjects).items[.claude] ?? []).first { $0.id == "claude.builtin.claude-in-chrome" })
+        }
+        XCTAssertFalse(try chrome().on)
+        try f.engine.setItem(try chrome(), on: true, scope: .allProjects)
+        XCTAssertTrue(try chrome().on)
+        let work = try XCTUnwrap(f.paths.otherProfiles.first)
+        XCTAssertEqual(try f.settings(f.paths.using(work).claudeJson)[ClaudeBuiltin.chromeDefaultKey] as? Bool, true)
+    }
+
     func testProjectReadsTheLoginItWasLastOpenedWith() throws {
         let f = try Fixture()
         try f.writeJSON(f.paths.claudeJson, ["mcpServers": ["alpha": ["url": "https://alpha.example/mcp"]]])
@@ -503,6 +517,17 @@ final class SidebarTests: XCTestCase {
         var client = Client(name: "DBiz")
         client.usual = [try row("two").id]
         XCTAssertEqual(after.added(to: client), 1)
+        XCTAssertEqual(after.badge(nil), "+2")
+
+        try f.engine.setItem(try row("one"), on: false, scope: scope)
+        let off = try count()
+        XCTAssertEqual(off.off, [try row("one").id])
+        XCTAssertEqual(off.badge(nil), "+2 −1")
+        XCTAssertEqual(off.list(off.off), "One")
+
+        // Off because it isn't set up at all is not the project's choice.
+        let missing = ProjectCount(try f.inventory(scope), global: try f.inventory(.allProjects).loadedIDs.union(["mcp.elsewhere"]))
+        XCTAssertEqual(missing.off, off.off)
     }
 
     func testASkillInBothFoldersCountsOnce() throws {

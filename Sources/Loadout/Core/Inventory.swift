@@ -614,7 +614,10 @@ struct InventoryLoader {
             : blocked(computer)
 
         let chrome = ClaudeBuiltin.chrome
-        let everywhere = claude[ClaudeBuiltin.chromeDefaultKey] as? Bool ?? false
+        // Global sets every Claude login, so it's on there only when it's on in all of them.
+        let everywhere = project == nil
+            ? paths.allProfilePaths.allSatisfy { ((try? readJSONObject($0.claudeJson))?[ClaudeBuiltin.chromeDefaultKey] as? Bool) == true }
+            : claude[ClaudeBuiltin.chromeDefaultKey] as? Bool ?? false
         let chromeLock = blocked(chrome) ?? (project != nil && !everywhere
             ? ControlLock(reason: "Off in every project. Turn it on in Global first: a project can turn it off, but not on.")
             : nil)
