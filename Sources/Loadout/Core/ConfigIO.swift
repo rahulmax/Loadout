@@ -8,9 +8,11 @@ enum LoadoutError: LocalizedError {
     case editedElsewhere(String)
     case notText(String)
     case busy(String)
+    case message(String)
 
     var errorDescription: String? {
         switch self {
+        case .message(let text): return text
         case .readOnly(let file): return "Read-only run: not writing \(file)"
         case .notJSONObject(let file): return "\(file) isn't a JSON object. Fix it by hand, then try again."
         case .changedElsewhere(let file): return "\(file) changed since then, so undo stopped to keep that change."

@@ -8,6 +8,7 @@ enum LoadoutApp {
     @MainActor private static let delegate = AppDelegate()
 
     @MainActor static func main() {
+        LoadoutCommand.runIfRequested()
         #if DEBUG
         SnapshotRenderer.runIfRequested()
         #endif

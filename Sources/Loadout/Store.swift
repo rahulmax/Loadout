@@ -230,7 +230,7 @@ final class AppStore: ObservableObject {
     /// Fixed while a page is open, so a row never jumps away from the click that changed it.
     private var order: [String: Int] = [:]
     private var signIn: SignIn?
-    private lazy var reloader = SessionReloader(paths: paths, state: { [unowned self] in engine.state }) { [weak self] in
+    private lazy var reloader = SessionReloader(paths: paths, state: { [weak self] in self?.engine.state ?? AppState() }) { [weak self] in
         self?.show($0)
     }
     private var changeMessage = ""
@@ -742,8 +742,24 @@ final class AppStore: ObservableObject {
         func sessions(_ count: Int) -> String { count == 1 ? "1 open session" : "\(count) open sessions" }
         if status.reloaded > 0 { parts.append("\(sessions(status.reloaded)) reloaded.") }
         if status.waiting > 0 { parts.append("\(sessions(status.waiting)) \(status.waiting == 1 ? "reloads" : "reload") when free.") }
-        if status.unreachable > 0 { parts.append("Restart \(sessions(status.unreachable)) to pick this up.") }
+        if status.unreachable > 0 {
+            parts.append("\(sessions(status.unreachable)) can’t reload by \(status.unreachable == 1 ? "itself" : "themselves"): run /reload-plugins there once, or restart \(status.unreachable == 1 ? "it" : "them").")
+        }
         note = Note(text: parts.joined(separator: " "), kind: status.waiting > 0 ? .working : .done)
+    }
+
+    /// Codex, Antigravity and the Cursor command line keep what they started with.
+    private func noteOtherSessions(_ harness: Harness) {
+        guard !readOnly else { return }
+        let scope = scope, message = changeMessage
+        Task.detached {
+            let sessions = OtherSessions.affected(by: harness, in: scope)
+            guard let text = OtherSessions.note(sessions, harness: harness) else { return }
+            await MainActor.run {
+                guard self.changeMessage == message else { return }
+                self.note = Note(text: "\(message). \(text)")
+            }
+        }
     }
 
     func undo() {
@@ -782,6 +798,7 @@ final class AppStore: ObservableObject {
         perform("\(item.name) is \(on ? "on" : "off") \(whereText)", reaches: tool == .claude) {
             try engine.setItem(item, on: on, scope: scope)
         }
+        if tool != .claude { noteOtherSessions(tool) }
     }
 
     func reset(_ item: ToolItem) {
@@ -798,6 +815,7 @@ final class AppStore: ObservableObject {
         perform("\(service.name) is \(on ? "on" : "off") in \(control.harness.label) \(whereText)") {
             try engine.set(control, on: on, scope: scope)
         }
+        if control.harness != .claude { noteOtherSessions(control.harness) }
     }
 
     func setSkill(_ skill: SkillItem, to value: SkillOverride) {
@@ -1105,7 +1123,13 @@ final class AppStore: ObservableObject {
     /// Runs at launch. It's only ever done once, so taking the plugin out again, here or
     /// in Claude Code, is final. Older versions asked first, and a no then counts too.
     func setUpReloading() {
-        guard !readOnly, !engine.state.dismissedHints.contains(Self.reloadDecided) else { return }
+        guard !readOnly else { return }
+        reloader.watch()
+        if addonInstalled, let installed = ReloadAddon.installedVersion(paths), installed != ReloadAddon.version {
+            let paths = paths
+            Task.detached { _ = ReloadAddon.update(paths) }
+        }
+        guard !engine.state.dismissedHints.contains(Self.reloadDecided) else { return }
         if addonInstalled {
             dismissHint(Self.reloadDecided)
         } else if engine.state.isInstalled(.claude, paths: paths) {

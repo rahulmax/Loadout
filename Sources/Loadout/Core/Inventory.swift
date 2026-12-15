@@ -609,9 +609,13 @@ struct InventoryLoader {
         let computer = ClaudeBuiltin.computerUse
         let enabled = (entry["enabledMcpServers"] as? [String] ?? []).contains(computer.rawValue)
         let disabled = (entry["disabledMcpServers"] as? [String] ?? []).contains(computer.rawValue)
-        let computerLock = project == nil
+        // `/mcp disable computer-use` writes this, and it wins over every project.
+        let offEverywhere = (claude[ClaudeBuiltin.computerUseChoicesKey] as? [String: Any] ?? [:]).values.contains { $0 as? String == "off" }
+        let computerLock = blocked(computer) ?? (offEverywhere
+            ? ControlLock(reason: "Turned off in every project from /mcp in Claude Code. To allow it again, run /mcp there, choose computer-use, then Enable.")
+            : project == nil
             ? ControlLock(reason: "Claude Code turns this on one project at a time. Open a project to turn it on there.")
-            : blocked(computer)
+            : nil)
 
         let chrome = ClaudeBuiltin.chrome
         // Global sets every Claude login, so it's on there only when it's on in all of them.
@@ -627,7 +631,7 @@ struct InventoryLoader {
             Control(
                 id: "claude.builtin.\(computer.rawValue)", harness: .claude, label: "Built into Claude Code",
                 target: .claudeBuiltin(computer),
-                on: project != nil && enabled && !disabled && !denies(settings.local, computer) && blocked(computer) == nil,
+                on: project != nil && enabled && !disabled && !offEverywhere && !denies(settings.local, computer) && blocked(computer) == nil,
                 setUp: true, setHere: project != nil && (enabled || denies(settings.local, computer)),
                 lock: computerLock, groupKeys: ["name:\(computer.rawValue)"], kind: "Built-in",
                 detail: "Lets Claude see the screen and use apps on this Mac."

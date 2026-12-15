@@ -306,6 +306,31 @@ final class Engine {
         }
     }
 
+    /// What each Claude login holds for computer use account-wide, nil where it holds nothing.
+    func computerUseChoices() -> [URL: [String: Any]?] {
+        var result: [URL: [String: Any]?] = [:]
+        for profile in paths.allProfilePaths {
+            guard let claude = try? readJSONObject(profile.claudeJson) else { continue }
+            result[profile.claudeJson] = claude[ClaudeBuiltin.computerUseChoicesKey] as? [String: Any]
+        }
+        return result
+    }
+
+    /// Puts back what `computerUseChoices()` read, where a session's `/mcp enable` changed it.
+    func restoreComputerUseChoices(_ saved: [URL: [String: Any]?]) throws {
+        let key = ClaudeBuiltin.computerUseChoicesKey
+        for (url, value) in saved {
+            guard let claude = try? readJSONObject(url) else { continue }
+            let now = claude[key] as? [String: Any]
+            guard !NSDictionary(dictionary: now ?? [:]).isEqual(to: value ?? [:]) || (now == nil) != (value == nil) else { continue }
+            try writer.editJSONTargeted(url, { json in
+                json[key] = value
+            }, inverse: { json in
+                json[key] = now
+            })
+        }
+    }
+
     /// Takes servers off `/mcp`'s per-project list, whichever Claude login wrote it.
     /// `~/.claude.json` is rewritten by running sessions all the time, so undo re-adds
     /// the names instead of restoring it.

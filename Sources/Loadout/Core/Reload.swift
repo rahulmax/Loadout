@@ -4,12 +4,17 @@ import Foundation
 ///
 /// Claude Code connects a newly allowed MCP and picks up skill changes by itself. It
 /// needs `/reload-plugins` for plugins, and it keeps an MCP that was turned off until
-/// `/mcp disable` runs. The add-on runs those two commands when Loadout asks, and
-/// nothing else.
+/// `/mcp disable` runs. Computer use and Chrome come and go only through `/mcp enable`
+/// and `/mcp disable`, except that `/mcp disable computer-use` turns it off in every
+/// project, so a session that should lose it has its tools refused instead. The add-on
+/// runs those commands when Loadout asks, refuses those tools, and does nothing else.
+/// It also carries the skill that tells an agent how to use `loadout` itself.
 enum ReloadAddon {
     static let marketplace = "loadout"
     static let pluginID = "loadout-reload@loadout"
-    static let version = "1.0.0"
+    static let version = "1.1.0"
+    /// What sessions running an older add-on can't do: enable a server, refuse its tools.
+    static let builtinsSince = "1.1.0"
 
     static func folder(_ paths: Paths) -> URL { paths.appSupport.appendingPathComponent("claude-addon") }
     /// One file per session: `<id>.json` is the request, `<id>.done` the answer and
@@ -23,7 +28,12 @@ enum ReloadAddon {
         return (settings["enabledPlugins"] as? [String: Any])?[pluginID] as? Bool == true
     }
 
-    static func files(_ paths: Paths) throws -> [(String, String)] {
+    static func installedVersion(_ paths: Paths) -> String? {
+        let installed = try? readJSONObject(paths.installedPlugins)
+        return ((installed?["plugins"] as? [String: Any])?[pluginID] as? [[String: Any]])?.first?["version"] as? String
+    }
+
+    static func files(_ paths: Paths, command: String = LoadoutCommand.path) throws -> [(String, String)] {
         func json(_ value: [String: Any]) throws -> String { String(decoding: try encodeJSONObject(value), as: UTF8.self) }
         let inboxLiteral = String(decoding: try JSONEncoder().encode(inbox(paths).path), as: UTF8.self)
         let about = "Applies changes made in Loadout to sessions that are already open."
@@ -38,6 +48,7 @@ enum ReloadAddon {
             ])),
             ("reload/hooks/hooks.json", try json(["modules": ["./register.ts"]])),
             ("reload/hooks/register.ts", module(inbox: inboxLiteral)),
+            ("reload/skills/loadout/SKILL.md", LoadoutCommand.skill(command: command)),
         ]
     }
 
@@ -45,13 +56,31 @@ enum ReloadAddon {
         """
         import type { Register } from 'claude-code'
 
-        // Written by Loadout. It only ever runs the two commands below.
+        // Written by Loadout. It only ever runs the commands below, and refuses the
+        // tools of a server Loadout turned off in this session.
         const INBOX = \(inbox)
-        const ALLOWED = ['reload-plugins', 'mcp']
+        const VERSION = '\(version)'
+        const BUILTINS = ['computer-use', 'claude-in-chrome']
 
         type Request = { id: string; run: { command: string; args: string }[] }
 
+        function allowed(command: string, args: string): boolean {
+          if (command === 'reload-plugins') return args === ''
+          if (command !== 'mcp') return false
+          if (args.startsWith('disable ')) return args !== 'disable computer-use'
+          return BUILTINS.some((name) => args === `enable ${name}`)
+        }
+
         export const register: Register = (on) => {
+          let blocked: string[] = []
+
+          on('tool.call', async ($, e, next) => {
+            const tool = String(e.tool)
+            const server = blocked.find((name) => tool.startsWith(`mcp__${name}__`))
+            if (server) return { deny: `${server} was turned off for this project in Loadout. It leaves this session when it restarts.` }
+            return next(e)
+          })
+
           on('session.start', async ($, e, next) => {
             const handled: Record<string, string> = {}
             let ready = ''
@@ -62,8 +91,13 @@ enum ReloadAddon {
               try {
                 const session = await $.session.id()
                 if (ready !== session) {
-                  await $.fs.write(`${INBOX}/${session}.ready`, '1')
+                  await $.fs.write(`${INBOX}/${session}.ready`, VERSION)
                   ready = session
+                }
+                try {
+                  blocked = JSON.parse(await $.fs.read(`${INBOX}/${session}.block`)) as string[]
+                } catch {
+                  blocked = []
                 }
                 let text = ''
                 try {
@@ -73,10 +107,15 @@ enum ReloadAddon {
                 }
                 const request = JSON.parse(text) as Request
                 if (handled[session] === request.id) return
+                // A reload starts this module over, so the answer file says what's done.
+                let done = ''
+                try {
+                  done = (await $.fs.read(`${INBOX}/${session}.done`)).trim()
+                } catch {}
                 handled[session] = request.id
+                if (done === request.id) return
                 for (const { command, args } of request.run) {
-                  if (!ALLOWED.includes(command)) continue
-                  if (command === 'mcp' && !args.startsWith('disable ')) continue
+                  if (!allowed(command, args)) continue
                   try {
                     await $.command.run({ command, args })
                   } catch (error) {
@@ -95,6 +134,17 @@ enum ReloadAddon {
         }
 
         """
+    }
+
+    /// Brings an add-on installed by an older Loadout up to date. Returns what went wrong.
+    static func update(_ paths: Paths) -> String? {
+        do { try write(paths) } catch { return error.localizedDescription }
+        let claude = ClaudeCommand.prefix(paths)
+        _ = runLoginShell("\(claude) plugin marketplace update \(marketplace) 2>&1", cwd: paths.appSupport)
+        let result = runLoginShell("\(claude) plugin update \(pluginID) 2>&1", cwd: paths.appSupport)
+        if installedVersion(paths) == version { return nil }
+        let text = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "The claude command didn’t answer." : text
     }
 
     static func write(_ paths: Paths) throws {
@@ -130,12 +180,15 @@ struct LoadedSet: Equatable {
     var servers: Set<String> = []
     var plugins: Set<String> = []
     var skills: [String: SkillOverride] = [:]
+    /// Computer use and Chrome, when on.
+    var builtins: Set<String> = []
 
     init(_ inventory: Inventory) {
         for control in inventory.items[.claude, default: []].flatMap({ $0.controls + $0.companions }) {
             switch control.target {
             case .claudeServer: servers.formUnion(control.liveNames)
             case .claudePlugin(let id): if control.on { plugins.insert(id) }
+            case .claudeBuiltin(let builtin): if control.on { builtins.insert(builtin.rawValue) }
             default: break
             }
         }
@@ -154,15 +207,44 @@ struct ReloadRequest: Codable, Equatable {
     var id: String
     var run: [Command]
 
+    /// Computer use leaves a session this way: `/mcp disable computer-use` would turn it
+    /// off in every project.
+    var block: [String] = []
+    /// Computer use is back on, so its tools aren't refused any more.
+    var unblock: [String] = []
+
     /// The names `/mcp disable` gets. It records each one, and Loadout clears that after.
-    var disabled: [String] {
-        run.filter { $0.command == "mcp" }.map { String($0.args.dropFirst("disable ".count)) }
+    var disabled: [String] { names("disable ") }
+    /// `/mcp enable computer-use` also turns it on for the whole account, which Loadout puts back after.
+    var enablesComputerUse: Bool { names("enable ").contains(ClaudeBuiltin.computerUse.rawValue) }
+    /// Needs the add-on that came with Loadout's built-in rows.
+    var needsBuiltins: Bool { !block.isEmpty || !unblock.isEmpty || !names("enable ").isEmpty }
+    var isEmpty: Bool { run.isEmpty && block.isEmpty && unblock.isEmpty }
+
+    private func names(_ verb: String) -> [String] {
+        run.filter { $0.command == "mcp" && $0.args.hasPrefix(verb) }.map { String($0.args.dropFirst(verb.count)) }
     }
 
-    /// Nil when the change doesn't reach this session.
-    static func between(_ old: LoadedSet, _ new: LoadedSet, id: String) -> ReloadRequest? {
+    enum CodingKeys: String, CodingKey { case id, run }
+
+    /// Nil when the change doesn't reach this session. `blocked` is what the session
+    /// already refuses, which comes back without running anything.
+    static func between(_ old: LoadedSet, _ new: LoadedSet, id: String, blocked: Set<String> = []) -> ReloadRequest? {
         guard old != new else { return nil }
         var run: [Command] = []
+        var block: [String] = [], unblock: [String] = []
+        let computerUse = ClaudeBuiltin.computerUse.rawValue, chrome = ClaudeBuiltin.chrome.rawValue
+        switch (old.builtins.contains(chrome), new.builtins.contains(chrome)) {
+        case (true, false): run.append(Command(command: "mcp", args: "disable \(chrome)"))
+        case (false, true): run.append(Command(command: "mcp", args: "enable \(chrome)"))
+        default: break
+        }
+        switch (old.builtins.contains(computerUse), new.builtins.contains(computerUse)) {
+        case (true, false): block.append(computerUse)
+        case (false, true):
+            if blocked.contains(computerUse) { unblock.append(computerUse) } else { run.append(Command(command: "mcp", args: "enable \(computerUse)")) }
+        default: break
+        }
         for name in old.servers.subtracting(new.servers).sorted() {
             // A plugin's own server leaves with the plugin.
             let owner = name.hasPrefix("plugin:") ? name.split(separator: ":").dropFirst().first.map(String.init) : nil
@@ -170,7 +252,7 @@ struct ReloadRequest: Codable, Equatable {
             run.append(Command(command: "mcp", args: "disable \(name)"))
         }
         if old.plugins != new.plugins { run.append(Command(command: "reload-plugins", args: "")) }
-        return ReloadRequest(id: id, run: run)
+        return ReloadRequest(id: id, run: run, block: block, unblock: unblock)
     }
 }
 
@@ -181,6 +263,26 @@ struct ReloadInbox {
     private func url(_ session: String, _ kind: String) -> URL { folder.appendingPathComponent("\(session).\(kind)") }
 
     func isListening(_ session: String) -> Bool { FileManager.default.fileExists(atPath: url(session, "ready").path) }
+
+    /// The add-on version running there. The first one wrote "1".
+    func version(_ session: String) -> String? {
+        (try? String(contentsOf: url(session, "ready"), encoding: .utf8)).map { $0 == "1" ? "1.0.0" : $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
+    /// Servers whose tools this session refuses.
+    func blocked(_ session: String) -> Set<String> {
+        guard let data = try? Data(contentsOf: url(session, "block")) else { return [] }
+        return Set((try? JSONDecoder().decode([String].self, from: data)) ?? [])
+    }
+
+    func setBlocked(_ names: Set<String>, for session: String) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if names.isEmpty {
+            try? FileManager.default.removeItem(at: url(session, "block"))
+        } else {
+            try JSONEncoder().encode(names.sorted()).write(to: url(session, "block"), options: .atomic)
+        }
+    }
 
     func send(_ request: ReloadRequest, to session: String) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -194,7 +296,7 @@ struct ReloadInbox {
     /// Closed sessions leave their files behind.
     func prune(keeping open: Set<String>) {
         for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        where ["json", "done", "ready"].contains(file.pathExtension) && !open.contains(file.deletingPathExtension().lastPathComponent) {
+        where ["json", "done", "ready", "block"].contains(file.pathExtension) && !open.contains(file.deletingPathExtension().lastPathComponent) {
             try? FileManager.default.removeItem(at: file)
         }
     }

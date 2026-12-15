@@ -626,3 +626,153 @@ final class BuiltinServerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.paths.claudeLocal(f.project).path))
     }
 }
+
+final class LiveReloadTests: XCTestCase {
+    private let computerUse = ClaudeBuiltin.computerUse.rawValue
+    private let chrome = ClaudeBuiltin.chrome.rawValue
+
+    private func row(_ f: Fixture, _ builtin: ClaudeBuiltin, _ scope: Scope) throws -> ToolItem {
+        try XCTUnwrap((try f.inventory(scope).items[.claude] ?? []).first { $0.id == "claude.builtin.\(builtin.rawValue)" })
+    }
+
+    /// An open session in the fixture's project, run by this test's parent process.
+    private func openSession(_ f: Fixture, addon: String? = ReloadAddon.version) throws {
+        try f.writeJSON(f.paths.openSessions.appendingPathComponent("1.json"), [
+            "pid": Int(getppid()), "sessionId": "s1", "cwd": f.project, "updatedAt": 1000, "kind": "interactive",
+        ])
+        if let addon { try f.write(ReloadAddon.inbox(f.paths).appendingPathComponent("s1.ready"), addon) }
+    }
+
+    private func request(_ f: Fixture) throws -> ReloadRequest {
+        try JSONDecoder().decode(ReloadRequest.self, from: Data(contentsOf: ReloadAddon.inbox(f.paths).appendingPathComponent("s1.json")))
+    }
+
+    func testComputerUseNeverLeavesBySlashDisable() throws {
+        var none = LoadedSet(), both = LoadedSet()
+        both.builtins = [computerUse, chrome]
+        let on = try XCTUnwrap(ReloadRequest.between(none, both, id: "1"))
+        XCTAssertEqual(Set(on.run.map(\.args)), ["enable \(computerUse)", "enable \(chrome)"])
+        XCTAssertTrue(on.enablesComputerUse)
+        XCTAssertEqual(on.disabled, [])
+
+        let off = try XCTUnwrap(ReloadRequest.between(both, none, id: "2"))
+        XCTAssertEqual(off.run, [.init(command: "mcp", args: "disable \(chrome)")], "That would turn it off in every project")
+        XCTAssertEqual(off.block, [computerUse])
+        XCTAssertEqual(off.disabled, [chrome])
+
+        let back = try XCTUnwrap(ReloadRequest.between(none, both, id: "3", blocked: [computerUse]))
+        XCTAssertEqual(back.unblock, [computerUse])
+        XCTAssertFalse(back.enablesComputerUse, "It's still connected, only refused")
+        none.servers = ["a"]
+        XCTAssertFalse(try XCTUnwrap(ReloadRequest.between(LoadedSet(), none, id: "4")).needsBuiltins)
+    }
+
+    func testTurningComputerUseOnReachesTheSessionAndPutsTheAccountKeyBack() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, ["projects": [f.project: [:]]])
+        try f.writeJSON(f.paths.claudeSettings, ["allowedMcpServers": []])
+        try openSession(f)
+        let scope = Scope.project(f.project)
+        let reload = SessionReload(paths: f.paths, state: f.engine.state)
+        var baseline: [OpenSession: LoadedSet] = [:]
+        reload.addBaseline(to: &baseline)
+
+        try f.engine.setItem(try row(f, .computerUse, scope), on: true, scope: scope)
+        let sent = reload.send(from: baseline)
+        XCTAssertEqual(sent.status.waiting, 1)
+        XCTAssertEqual(try request(f).run, [.init(command: "mcp", args: "enable \(computerUse)")])
+        XCTAssertEqual(PendingReloads(paths: f.paths).load().count, 1)
+
+        // What `/mcp enable computer-use` does in the session, then its answer.
+        var json = try f.settings(f.paths.claudeJson)
+        json[ClaudeBuiltin.computerUseChoicesKey] = ["org:me": "on"]
+        try f.writeJSON(f.paths.claudeJson, json)
+        try f.write(ReloadAddon.inbox(f.paths).appendingPathComponent("s1.done"), try request(f).id)
+
+        XCTAssertEqual(reload.collect(), [try request(f).id: true])
+        XCTAssertNil(try f.settings(f.paths.claudeJson)[ClaudeBuiltin.computerUseChoicesKey])
+        XCTAssertTrue(PendingReloads(paths: f.paths).load().isEmpty)
+        XCTAssertTrue(try row(f, .computerUse, scope).on)
+
+        // Off again: nothing to run, the session refuses its tools from now on.
+        var again: [OpenSession: LoadedSet] = [:]
+        reload.addBaseline(to: &again)
+        try f.engine.setItem(try row(f, .computerUse, scope), on: false, scope: scope)
+        let off = reload.send(from: again)
+        XCTAssertEqual(off.status.reloaded, 1)
+        XCTAssertEqual(ReloadInbox(folder: ReloadAddon.inbox(f.paths)).blocked("s1"), [computerUse])
+        XCTAssertTrue(PendingReloads(paths: f.paths).load().isEmpty)
+    }
+
+    func testAnOlderAddonCantTakeComputerUse() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, ["projects": [f.project: [:]]])
+        try openSession(f, addon: "1")
+        let scope = Scope.project(f.project)
+        let reload = SessionReload(paths: f.paths, state: f.engine.state)
+        var baseline: [OpenSession: LoadedSet] = [:]
+        reload.addBaseline(to: &baseline)
+        try f.engine.setItem(try row(f, .computerUse, scope), on: true, scope: scope)
+        XCTAssertEqual(reload.send(from: baseline).status, .init(reloaded: 0, waiting: 0, unreachable: 1))
+    }
+
+    func testOffEverywhereFromSlashMcpLocksTheRow() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, [
+            ClaudeBuiltin.computerUseChoicesKey: ["org:me": "off"],
+            "projects": [f.project: ["enabledMcpServers": [computerUse]]],
+        ])
+        let item = try row(f, .computerUse, .project(f.project))
+        XCTAssertFalse(item.on)
+        XCTAssertTrue(item.lock?.reason.contains("/mcp") == true)
+    }
+
+    // MARK: The command
+
+    private func run(_ f: Fixture, _ arguments: String...) -> (code: Int32, text: String, errors: String) {
+        var output = LoadoutCommand.Output()
+        let code = LoadoutCommand.run(arguments, home: f.home, output: &output)
+        return (code, output.text, output.errors)
+    }
+
+    func testCommandChangesTheProjectItRunsIn() throws {
+        let f = try Fixture()
+        try f.writeJSON(f.paths.claudeJson, ["mcpServers": ["figma-local": ["command": "x"], "figma-remote": ["command": "y"], "slack": ["command": "z"]]])
+        try f.writeJSON(f.paths.claudeSettings, ["allowedMcpServers": []])
+        try openSession(f)
+
+        let status = run(f, "status")
+        XCTAssertEqual(status.code, 0)
+        XCTAssertTrue(status.text.contains("Claude Code in \(f.project)"), status.text)
+        XCTAssertTrue(status.text.contains("off Computer use"), status.text)
+
+        XCTAssertEqual(run(f, "on", "figma").code, 1, "Two rows match")
+        XCTAssertTrue(run(f, "on", "figma").errors.contains("Figma Local"))
+        XCTAssertTrue(run(f, "on", "nothing").errors.contains("Nothing called"))
+
+        let on = run(f, "on", "slack", "--no-wait")
+        XCTAssertEqual(on.code, 0, on.errors)
+        XCTAssertTrue(on.text.contains("is on in app"), on.text)
+        let item = try XCTUnwrap(try f.inventory(.project(f.project)).items[.claude]?.first { $0.name == "Slack" })
+        XCTAssertTrue(item.on)
+        XCTAssertFalse(try XCTUnwrap(try f.inventory(.allProjects).items[.claude]?.first { $0.name == "Slack" }).on, "Only this project")
+
+        XCTAssertEqual(run(f, "follow", "slack", "--global").code, 1)
+        XCTAssertEqual(run(f, "on", "computer use", "--global").code, 1, "Locked on Global")
+        XCTAssertEqual(run(f, "follow", "slack", "--no-wait").code, 0)
+        XCTAssertFalse(try XCTUnwrap(try f.inventory(.project(f.project)).items[.claude]?.first { $0.name == "Slack" }).on)
+    }
+
+    func testOtherToolsSessionsAreFoundByProgram() {
+        func entry(_ args: String) -> ProcessList.Entry { .init(pid: 2, parent: 1, args: args) }
+        XCTAssertEqual(OtherSessions.harness(of: entry("/opt/x/vendor/codex/codex --yolo")), .codex)
+        XCTAssertNil(OtherSessions.harness(of: entry("/opt/x/codex app-server --listen unix://")))
+        XCTAssertNil(OtherSessions.harness(of: entry("node /usr/local/bin/codex")), "The launcher; its child is the session")
+        XCTAssertEqual(OtherSessions.harness(of: entry("/Users/me/.local/bin/agy")), .antigravity)
+        XCTAssertEqual(OtherSessions.harness(of: entry("node /Users/me/.local/share/cursor-agent")), .cursor)
+        XCTAssertNil(OtherSessions.harness(of: entry("/Applications/Cursor.app/Contents/MacOS/Cursor")))
+        let sessions = [OtherSessions.Session(harness: .codex, pid: 1, folder: "/w/app/src"), .init(harness: .codex, pid: 2, folder: "/w/apple")]
+        XCTAssertEqual(OtherSessions.affected(by: .codex, in: .project("/w/app"), sessions: sessions).map(\.pid), [1])
+        XCTAssertEqual(OtherSessions.affected(by: .codex, in: .allProjects, sessions: sessions).count, 2)
+    }
+}

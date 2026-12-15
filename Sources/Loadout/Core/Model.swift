@@ -354,6 +354,8 @@ enum ClaudeBuiltin: String, CaseIterable, Hashable {
 
     var title: String { self == .computerUse ? "Computer use" : "Claude in Chrome" }
     static let chromeDefaultKey = "claudeInChromeDefaultEnabled"
+    /// Account id → "on" or "off". `/mcp enable` and `/mcp disable` write it for computer use.
+    static let computerUseChoicesKey = "computerUseChoices"
 }
 
 /// Why a switch can't be used, and what would fix it.

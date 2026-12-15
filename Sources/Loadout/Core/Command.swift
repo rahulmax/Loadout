@@ -1,0 +1,300 @@
+import Foundation
+
+/// `loadout`, for agents and terminals: the same switches as the panel, written the same
+/// way, and carried into open sessions the same way. It's the app's own binary, run
+/// with a command after it.
+enum LoadoutCommand {
+    static let commands: Set<String> = ["status", "on", "off", "follow", "skill", "help", "--help", "-h"]
+
+    /// Where an agent runs it from.
+    static var path: String { Bundle.main.executablePath ?? "/Applications/Loadout.app/Contents/MacOS/Loadout" }
+
+    /// Runs a command and exits, when the arguments start with one.
+    static func runIfRequested(_ arguments: [String] = CommandLine.arguments) {
+        guard arguments.count > 1, commands.contains(arguments[1]) else { return }
+        var output = Output()
+        let code = run(Array(arguments.dropFirst()), home: AppStore.defaultHome, output: &output)
+        FileHandle.standardOutput.write(Data(output.text.utf8))
+        FileHandle.standardError.write(Data(output.errors.utf8))
+        exit(code)
+    }
+
+    struct Output {
+        var text = ""
+        var errors = ""
+        mutating func line(_ string: String) { text += string + "\n" }
+        mutating func fail(_ string: String) -> Int32 { errors += string + "\n"; return 1 }
+    }
+
+    struct Options {
+        var words: [String] = []
+        var project: String?
+        var global = false
+        var harness = Harness.claude
+        var wait: TimeInterval = 3
+    }
+
+    static func parse(_ arguments: [String]) throws -> Options {
+        var options = Options()
+        var rest = arguments[...]
+        while let word = rest.popFirst() {
+            switch word {
+            case "--global": options.global = true
+            case "--project":
+                guard let path = rest.popFirst() else { throw LoadoutError.message("--project needs a folder.") }
+                options.project = path
+            case "--tool":
+                guard let name = rest.popFirst(), let harness = Harness.allCases.first(where: { $0.rawValue == name.lowercased() }) else {
+                    throw LoadoutError.message("--tool takes claude, codex, antigravity or cursor.")
+                }
+                options.harness = harness
+            case "--no-wait": options.wait = 0
+            default: options.words.append(word)
+            }
+        }
+        return options
+    }
+
+    static func run(_ arguments: [String], home: URL, output: inout Output, processes: () -> ProcessList = { .current() }) -> Int32 {
+        guard let verb = arguments.first, !["help", "--help", "-h"].contains(verb) else {
+            output.text += usage
+            return 0
+        }
+        let options: Options
+        do { options = try parse(Array(arguments.dropFirst())) } catch { return output.fail(error.localizedDescription) }
+        let paths = Paths(home: home)
+        let loaded = AppState.load(paths)
+        if let problem = loaded.problem { return output.fail(problem) }
+        let state = loaded.state
+        let scope: Scope
+        if options.global {
+            if options.project != nil { return output.fail("Use --global or --project, not both.") }
+            scope = .allProjects
+        } else {
+            let folder = options.project.map { URL(fileURLWithPath: $0).standardizedFileURL.path } ?? sessionFolder(paths, processes())
+            guard FileManager.default.fileExists(atPath: folder) else { return output.fail("No folder at \(folder).") }
+            scope = .project(folder)
+        }
+        let place = scope.projectPath.map { "in \(($0 as NSString).lastPathComponent)" } ?? "in every project"
+
+        let inventory: Inventory
+        do { inventory = try InventoryLoader(paths: paths, state: state).load(scope: scope, counts: false) } catch {
+            return output.fail("Couldn’t read the setup: \(error.localizedDescription)")
+        }
+
+        switch verb {
+        case "status":
+            status(inventory, harness: options.harness, scope: scope, output: &output)
+            return 0
+        case "on", "off", "follow":
+            guard !options.words.isEmpty else { return output.fail("Name what to turn \(verb == "follow" ? "back to Global" : verb).") }
+            if verb == "follow", scope == .allProjects { return output.fail("follow puts a project back to Global, so it needs a project.") }
+            var items: [ToolItem] = []
+            for name in options.words {
+                switch find(name, in: inventory.items[options.harness] ?? []) {
+                case .success(let item): items.append(item)
+                case .failure(let error): return output.fail(error.localizedDescription)
+                }
+            }
+            for item in items {
+                if let lock = item.lock { return output.fail("\(item.name) can’t change here. \(lock.reason)") }
+            }
+            let message = items.map(\.name).joined(separator: ", ")
+            return change(paths: paths, state: state, harness: options.harness, scope: scope, wait: options.wait, output: &output,
+                          done: verb == "follow" ? "\(message) follows Global again \(place)." : "\(message) is \(verb) \(place).") { engine in
+                for item in items {
+                    if verb == "follow" { try engine.resetItem(item, scope: scope) } else { try engine.setItem(item, on: verb == "on", scope: scope) }
+                }
+            }
+        case "skill":
+            guard options.harness == .claude else { return output.fail("Skills are Claude Code’s. Leave out --tool.") }
+            guard options.words.count == 2 else { return output.fail("Use: loadout skill <name> auto|manual|off|follow") }
+            let key = normalized(options.words[0])
+            guard let skill = inventory.skills.first(where: { normalized($0.key) == key }) else {
+                return output.fail("No skill called \(options.words[0]). Run loadout status to see them.")
+            }
+            let word = options.words[1].lowercased()
+            if word == "follow" {
+                guard let project = scope.projectPath else { return output.fail("follow puts a project back to Global, so it needs a project.") }
+                return change(paths: paths, state: state, harness: .claude, scope: scope, wait: options.wait, output: &output,
+                              done: "\(skill.key) follows Global again \(place).") { try $0.resetSkill(skill, project: project) }
+            }
+            let values: [String: SkillOverride] = ["auto": .on, "on": .on, "manual": .userInvocableOnly, "off": .off]
+            guard let value = values[word] else { return output.fail("A skill can be auto, manual, off or follow.") }
+            if value == .on, skill.lock == .author { return output.fail("\(skill.key) asks to be run by name only, so it can be manual or off.") }
+            return change(paths: paths, state: state, harness: .claude, scope: scope, wait: options.wait, output: &output,
+                          done: "\(skill.key) is \(word) \(place).") { try $0.setSkill(skill, to: value, scope: scope) }
+        default:
+            return output.fail("Unknown command \(verb). Run loadout help.")
+        }
+    }
+
+    // MARK: Pieces
+
+    private static func change(
+        paths: Paths, state: AppState, harness: Harness, scope: Scope, wait: TimeInterval,
+        output: inout Output, done: String, _ work: (Engine) throws -> Void
+    ) -> Int32 {
+        let writer = ConfigWriter()
+        let engine = Engine(paths: paths, state: state, writer: writer)
+        let reload = SessionReload(paths: paths, state: state)
+        var baseline: [OpenSession: LoadedSet] = [:]
+        if harness == .claude { reload.addBaseline(to: &baseline) }
+        do {
+            try work(engine)
+            _ = writer.finishChange()
+        } catch {
+            let partial = writer.finishChange()
+            try? writer.undo(partial)
+            return output.fail("Nothing changed: \(error.localizedDescription)")
+        }
+        if (try? JSONEncoder().encode(engine.state)) != (try? JSONEncoder().encode(state)) { try? engine.state.save(paths) }
+        output.line(done)
+
+        guard harness == .claude else {
+            let others = OtherSessions.affected(by: harness, in: scope)
+            output.line(OtherSessions.note(others, harness: harness) ?? "New \(harness.label) sessions start with it.")
+            return 0
+        }
+        // Reload with what the engine now holds, which may include a login it just chose.
+        let after = SessionReload(paths: paths, state: engine.state)
+        var (status, requests) = after.send(from: baseline)
+        let mine = sessionID(paths, ProcessList.current())
+        let deadline = Date().addingTimeInterval(wait)
+        while !requests.isEmpty, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.5)
+            for (request, answered) in after.collect() where requests.remove(request) != nil {
+                status.waiting -= 1
+                if answered { status.reloaded += 1 }
+            }
+        }
+        func sessions(_ count: Int) -> String { count == 1 ? "1 open Claude session" : "\(count) open Claude sessions" }
+        if status.reloaded > 0 { output.line("\(sessions(status.reloaded)) reloaded.") }
+        if status.waiting > 0 {
+            let own = mine.map { id in PendingReloads(paths: paths).load().contains { $0.session == id } } ?? false
+            output.line("\(sessions(status.waiting)) \(status.waiting == 1 ? "picks" : "pick") it up when free\(own ? ", this one included, once this reply ends" : "").")
+        }
+        if status.unreachable > 0 {
+            output.line("\(sessions(status.unreachable)) can’t reload by \(status.unreachable == 1 ? "itself" : "themselves"): run /reload-plugins there once, or restart \(status.unreachable == 1 ? "it" : "them").")
+        }
+        if status.isEmpty { output.line("New Claude sessions start with it.") }
+        return 0
+    }
+
+    private static func status(_ inventory: Inventory, harness: Harness, scope: Scope, output: inout Output) {
+        let items = (inventory.items[harness] ?? []).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        output.line(scope.projectPath.map { "\(harness.label) in \($0)" } ?? "\(harness.label), every project (Global)")
+        func flags(_ item: ToolItem) -> String {
+            var notes: [String] = []
+            if item.setHere, scope != .allProjects { notes.append("set in this project") }
+            if let lock = item.lock { notes.append("locked: \(lock.reason)") }
+            return notes.isEmpty ? "" : "  (\(notes.joined(separator: "; ")))"
+        }
+        for kind in [ToolItem.Kind.plugin, .mcp] {
+            let group = items.filter { $0.kind == kind }
+            guard !group.isEmpty else { continue }
+            output.line("")
+            output.line(kind == .plugin ? "Plugins" : "MCPs and connectors")
+            for item in group { output.line("  \(item.on ? "on " : "off") \(item.name)\(flags(item))") }
+        }
+        if harness == .claude, !inventory.skills.isEmpty {
+            output.line("")
+            output.line("Skills")
+            for skill in inventory.skills.sorted(by: { $0.key < $1.key }) {
+                let word = skill.state == .off ? "off" : skill.state == .on || skill.state == .nameOnly ? "auto" : "manual"
+                var notes: [String] = []
+                if skill.setHere, scope != .allProjects { notes.append("set in this project") }
+                if skill.lock == .author { notes.append("manual or off only") }
+                output.line("  \(word.padding(toLength: 6, withPad: " ", startingAt: 0)) \(skill.key)\(notes.isEmpty ? "" : "  (\(notes.joined(separator: "; ")))")")
+            }
+        }
+    }
+
+    static func find(_ name: String, in items: [ToolItem]) -> Result<ToolItem, LoadoutError> {
+        let wanted = normalized(name)
+        let exact = items.filter { normalized($0.name) == wanted || normalized($0.id) == wanted }
+        if exact.count == 1 { return .success(exact[0]) }
+        let partial = exact.isEmpty ? items.filter { normalized($0.name).contains(wanted) } : exact
+        if partial.count == 1 { return .success(partial[0]) }
+        if partial.isEmpty { return .failure(.message("Nothing called \(name). Run loadout status to see the names.")) }
+        return .failure(.message("\(name) could be \(partial.map(\.name).sorted().joined(separator: ", ")). Use the full name."))
+    }
+
+    static func normalized(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+
+    /// The folder of the Claude session this runs inside, so an agent changes its own
+    /// project. Otherwise the current folder.
+    static func sessionFolder(_ paths: Paths, _ processes: ProcessList) -> String {
+        let open = OpenSessions.load(paths)
+        for pid in processes.ancestors(of: getpid()) {
+            if let session = open.first(where: { $0.pid == pid }) { return session.folder }
+        }
+        return FileManager.default.currentDirectoryPath
+    }
+
+    static func sessionID(_ paths: Paths, _ processes: ProcessList) -> String? {
+        let open = OpenSessions.load(paths)
+        return processes.ancestors(of: getpid()).lazy.compactMap { pid in open.first { $0.pid == pid }?.id }.first
+    }
+
+    static let usage = """
+    loadout: turn what Claude Code and the other tools load on or off, per project.
+
+      loadout status                  What's on in this project
+      loadout on <name>...            Turn on in this project
+      loadout off <name>...           Turn off in this project
+      loadout follow <name>...        Go back to what Global says
+      loadout skill <name> auto|manual|off|follow
+
+    Options
+      --project <folder>   Another project. Inside a Claude session, the default is its folder.
+      --global             Every project, instead of one
+      --tool <name>        claude (default), codex, antigravity or cursor
+      --no-wait            Don't wait for open sessions to reload
+
+    Names are as the panel shows them: "Figma", "computer use", "Claude in Chrome".
+
+    """
+
+    /// The skill the reload add-on carries, so an agent knows the command is there.
+    static func skill(command: String) -> String {
+        """
+        ---
+        name: loadout
+        description: Turn MCP servers, connectors, plugins, skills, computer use or Claude in Chrome on or off for this project with Loadout, or list what's loaded here. Use when the person asks to turn one of those on or off, to stop or start loading something in this project, or what's loaded or available here.
+        ---
+
+        # Loadout
+
+        Loadout manages what Claude Code, Codex, Antigravity and Cursor load. Its command
+        changes the same files as its menu bar panel, the same way, and reloads open Claude
+        sessions, this one included.
+
+        Run it as `\(command)`.
+
+        ```
+        \(command) status                       # what's on here, and the names to use
+        \(command) off figma                    # off in this project
+        \(command) on "computer use"            # on in this project
+        \(command) follow figma                 # back to what Global says
+        \(command) skill better-ui manual       # auto, manual, off or follow
+        ```
+
+        - Without `--project` or `--global` it changes the project this session runs in.
+          That's what the person usually means.
+        - Run `status` first when the name is unclear, and use the name it prints.
+        - `--global` changes every project. Ask the person before using it, even if they
+          asked for the change, and say it reaches every project.
+        - Only change what the person asked for.
+        - Don't edit `settings.json`, `.claude.json`, `.mcp.json` or `.claude/settings.local.json`
+          by hand for this: Loadout keeps the allow and deny rules and Claude Code's own
+          lists consistent.
+        - This session picks the change up when the current reply ends. Say so. Something
+          turned on can be used from the next message.
+        - Codex, Antigravity and the Cursor command line can't reload a running session.
+          Use `--tool codex` (or the others) for them, and pass on the restart note it prints.
+        - If the command fails, tell the person what it printed. Don't work around a lock.
+
+        """
+    }
+}
