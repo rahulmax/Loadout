@@ -1042,8 +1042,9 @@ final class AppStore: ObservableObject {
         let name = request.entry ?? engine.state.entryName(service: request.service, label: request.label, taken: everywhere)
         // A connector signs in through the Claude account and has no entry of its own.
         let isNew = !name.hasPrefix("claude.ai ") && !servers(target).contains(name)
+        var blocked: [String] = []
         do {
-            if isNew { try engine.addLoginEntry(name, ref: ref, in: target) }
+            if isNew { blocked = try engine.addLoginEntry(name, ref: ref, in: target) }
             _ = writer.finishChange()
         } catch {
             _ = writer.finishChange()
@@ -1059,7 +1060,7 @@ final class AppStore: ObservableObject {
         signInURL = nil
         cleanUpSignIn = { [weak self] in
             guard let self, isNew else { return }
-            try? engine.removeLoginEntry(name, in: target)
+            try? engine.removeLoginEntry(name, in: target, unblock: blocked)
             _ = writer.finishChange()
         }
         let waiting = request

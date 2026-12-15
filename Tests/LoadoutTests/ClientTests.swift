@@ -40,6 +40,28 @@ final class LoginTests: XCTestCase {
         XCTAssertTrue(try f.denied(f.project).contains(["serverName": "figma-client-b"]))
     }
 
+    func testAddingALoginLeavesMcpDisablesAndCancellingTakesItsBlocksBack() throws {
+        let f = try Fixture()
+        try f.twoLogins()
+        let scope = Scope.project(f.project)
+        try f.engine.setItem(try f.item("Figma", scope), on: true, scope: scope)
+        try f.engine.pickLogin("figma", key: figmaKey, project: f.project)
+        let deniedBefore = try f.denied(f.project)
+        try f.writer.editJSON(f.paths.claudeJson) { json in
+            json["projects"] = [f.project: ["disabledMcpServers": ["figma"]]]
+        }
+        let control = try f.item("Figma", scope).controls[0]
+        guard case .claudeServer(let ref) = control.target else { return XCTFail("Not a Claude server") }
+
+        let blocked = try f.engine.addLoginEntry("figma-client-b", ref: ref, in: f.paths)
+        XCTAssertEqual(blocked, [f.project])
+        let projects = try f.settings(f.paths.claudeJson)["projects"] as? [String: [String: Any]]
+        XCTAssertEqual(projects?[f.project]?["disabledMcpServers"] as? [String], ["figma"], "/mcp's choice stays")
+
+        try f.engine.removeLoginEntry("figma-client-b", in: f.paths, unblock: blocked)
+        XCTAssertEqual(try f.denied(f.project), deniedBefore)
+    }
+
     func testClientLoginIsTheOnlyOneThatConnects() throws {
         let f = try Fixture()
         try f.twoLogins()

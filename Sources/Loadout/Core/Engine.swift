@@ -287,9 +287,11 @@ final class Engine {
         }
     }
 
-    /// Adds an entry for one more login and returns its name. The new entry copies how
-    /// the existing one signs in, so a service with an app id of its own keeps working.
-    func addLoginEntry(_ name: String, ref: ClaudeServerRef, in profile: Paths) throws {
+    /// Adds an entry for one more login. The new entry copies how the existing one signs
+    /// in, so a service with an app id of its own keeps working. Returns the projects
+    /// where the new entry was blocked, for `removeLoginEntry` to unblock.
+    @discardableResult
+    func addLoginEntry(_ name: String, ref: ClaudeServerRef, in profile: Paths) throws -> [String] {
         var entry: [String: Any] = [:]
         for source in paths.allProfilePaths where entry.isEmpty {
             let servers = (try? readJSONObject(source.claudeJson))?["mcpServers"] as? [String: [String: Any]] ?? [:]
@@ -300,15 +302,21 @@ final class Engine {
             }
         }
         if entry.isEmpty {
-            guard let url = ref.urls.sorted().first else { return }
+            guard let url = ref.urls.sorted().first else { return [] }
             entry = ["type": "http", "url": url]
         }
         try editServers(profile) { servers in if servers[name] == nil { servers[name] = entry } }
         // A project that picked a login blocks the others by name, and the new entry has a
         // name it doesn't know yet. Without this the project would connect both accounts.
-        for project in projectsPickingLogin(ref.key) {
-            try applyLogins(project: project, keys: [ref.key])
+        // Only the name is added: nothing else about the project changes.
+        var blocked: [String] = []
+        for project in projectsPickingLogin(ref.key) where state.login(ref.key, project: project)?.name != name {
+            let local = try readJSONObject(paths.claudeLocal(project))
+            guard !Self.rules(local, "deniedMcpServers").contains(where: { $0["serverName"] as? String == name }) else { continue }
+            try editLocal(project) { Self.deny(&$0, names: [name]) }
+            blocked.append(project)
         }
+        return blocked
     }
 
     /// Projects with a login of their own for the service, or one from their client.
@@ -317,8 +325,21 @@ final class Engine {
         return projects.sorted().filter { state.login(key, project: $0) != nil && FileManager.default.fileExists(atPath: $0) }
     }
 
-    func removeLoginEntry(_ name: String, in profile: Paths) throws {
+    /// `unblock` takes back the blocks `addLoginEntry` added, once no Claude login has
+    /// an entry by that name any more.
+    func removeLoginEntry(_ name: String, in profile: Paths, unblock projects: [String] = []) throws {
         try editServers(profile) { $0.removeValue(forKey: name) }
+        let stillThere = paths.allProfilePaths.contains { other in
+            ((try? readJSONObject(other.claudeJson))?["mcpServers"] as? [String: Any])?[name] != nil
+        }
+        guard !stillThere else { return }
+        for project in projects where FileManager.default.fileExists(atPath: project) {
+            try editLocal(project) { json in
+                guard let list = json["deniedMcpServers"] as? [Any] else { return }
+                let kept = list.filter { ($0 as? [String: Any])?["serverName"] as? String != name }
+                Self.store(&json, "deniedMcpServers", kept.isEmpty ? nil : kept)
+            }
+        }
     }
 
     private func editServers(_ profile: Paths, _ change: @escaping (inout [String: Any]) -> Void) throws {
