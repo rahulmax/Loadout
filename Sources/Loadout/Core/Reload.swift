@@ -12,7 +12,7 @@ import Foundation
 enum ReloadAddon {
     static let marketplace = "loadout"
     static let pluginID = "loadout-reload@loadout"
-    static let version = "1.1.2"
+    static let version = "1.1.3"
     /// What sessions running an older add-on can't do: enable a server, refuse its tools.
     static let builtinsSince = "1.1.0"
 

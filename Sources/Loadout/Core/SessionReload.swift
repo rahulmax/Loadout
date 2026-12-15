@@ -44,8 +44,12 @@ struct SessionReload {
         for (session, before) in baseline {
             let blocked = inbox.blocked(session.id)
             guard open.contains(session.id), let now = loaded(session.folder),
-                  let request = ReloadRequest.between(before, now, id: UUID().uuidString, blocked: blocked),
-                  !request.isEmpty else { continue }
+                  let request = ReloadRequest.between(before, now, id: UUID().uuidString, blocked: blocked) else { continue }
+            // A server allowed again and a skill change arrive by themselves.
+            if request.isEmpty {
+                status.reloaded += 1
+                continue
+            }
             let version = inbox.version(session.id)
             let current = version.map { $0.compare(ReloadAddon.builtinsSince, options: .numeric) != .orderedAscending } ?? false
             guard version != nil else {

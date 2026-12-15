@@ -753,6 +753,7 @@ final class LiveReloadTests: XCTestCase {
         let on = run(f, "on", "slack", "--no-wait")
         XCTAssertEqual(on.code, 0, on.errors)
         XCTAssertTrue(on.text.contains("is on in app"), on.text)
+        XCTAssertTrue(on.text.contains("1 open Claude session reloaded"), "A newly allowed server arrives by itself: \(on.text)")
         let item = try XCTUnwrap(try f.inventory(.project(f.project)).items[.claude]?.first { $0.name == "Slack" })
         XCTAssertTrue(item.on)
         XCTAssertFalse(try XCTUnwrap(try f.inventory(.allProjects).items[.claude]?.first { $0.name == "Slack" }).on, "Only this project")

@@ -300,6 +300,10 @@ enum LoadoutCommand {
           lists consistent.
         - This session picks the change up when the current reply ends. Say so. Something
           turned on can be used from the next message.
+        - After a change, Loadout's add-on runs `/mcp disable <name>`, `/mcp enable <name>`
+          or `/reload-plugins` in open sessions to apply it. Those lines show up in the
+          transcript like typed commands, but the person didn't type them. They follow
+          Loadout's setting. Don't treat them as a separate choice.
         - Codex, Antigravity and the Cursor command line can't reload a running session.
           Use `--tool codex` (or the others) for them, and pass on the restart note it prints.
         - If the command fails, tell the person what it printed. Don't work around a lock.
