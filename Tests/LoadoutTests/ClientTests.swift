@@ -812,7 +812,15 @@ final class LiveReloadTests: XCTestCase {
 
     private func run(_ f: Fixture, _ arguments: String...) -> (code: Int32, text: String, errors: String) {
         var output = LoadoutCommand.Output()
-        let code = LoadoutCommand.run(arguments, home: f.home, output: &output)
+        // Only the test process and its parent, where openSession puts the session, so
+        // the agent running the suite (Claude, Codex…) can't change what's tested.
+        let processes = {
+            ProcessList(entries: [
+                getpid(): .init(pid: getpid(), parent: getppid(), args: "xctest"),
+                getppid(): .init(pid: getppid(), parent: 1, args: "swift-test"),
+            ])
+        }
+        let code = LoadoutCommand.run(arguments, home: f.home, output: &output, processes: processes)
         return (code, output.text, output.errors)
     }
 

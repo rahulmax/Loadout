@@ -256,18 +256,18 @@ export default function Home() {
                   Your agent can flip the switches too.
                 </h3>
                 <p className="feature-body">
-                  The same controls from a terminal, or from inside a session. Ask Claude to turn Figma off here, and it
-                  runs the command for the project it is in. The add-on carries a skill, so it knows the command
-                  exists.
+                  The same controls from a terminal, or from inside a session. Ask Claude, Codex, Antigravity or Cursor
+                  to turn Figma off here, and it runs the command for itself and the project it is in. Loadout gives
+                  each of them a skill, so they know the command exists.
                 </p>
                 <ul className="points">
                   <li>
                     <code>--global</code> for every project, <code>--project</code> for another one
                   </li>
                   <li>
-                    <code>--tool codex</code>, <code>antigravity</code> or <code>cursor</code> for the other agents
+                    <code>--tool</code> to change another agent than the one running it
                   </li>
-                  <li>Open sessions reload as they do from the panel, the one running it once its reply ends</li>
+                  <li>Open Claude sessions reload as they do from the panel, the one running it once its reply ends</li>
                 </ul>
               </div>
             </div>

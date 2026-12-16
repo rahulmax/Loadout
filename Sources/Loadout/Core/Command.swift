@@ -30,7 +30,8 @@ enum LoadoutCommand {
         var words: [String] = []
         var project: String?
         var global = false
-        var harness = Harness.claude
+        /// Set by `--tool`. Without it, the agent this runs inside, or Claude Code.
+        var harness: Harness?
         var wait: TimeInterval = 3
     }
 
@@ -66,15 +67,18 @@ enum LoadoutCommand {
         let loaded = AppState.load(paths)
         if let problem = loaded.problem { return output.fail(problem) }
         let state = loaded.state
+        // Read once, and only when something needs it.
+        lazy var running = processes()
         let scope: Scope
         if options.global {
             if options.project != nil { return output.fail("Use --global or --project, not both.") }
             scope = .allProjects
         } else {
-            let folder = options.project.map(realPath) ?? sessionFolder(paths, processes())
+            let folder = options.project.map(realPath) ?? sessionFolder(paths, running)
             guard FileManager.default.fileExists(atPath: folder) else { return output.fail("No folder at \(folder).") }
             scope = .project(folder)
         }
+        let harness = options.harness ?? runningIn(paths, running) ?? .claude
         let place = scope.projectPath.map { "in \(($0 as NSString).lastPathComponent)" } ?? "in every project"
 
         let inventory: Inventory
@@ -84,14 +88,14 @@ enum LoadoutCommand {
 
         switch verb {
         case "status":
-            status(inventory, harness: options.harness, scope: scope, output: &output)
+            status(inventory, harness: harness, scope: scope, output: &output)
             return 0
         case "on", "off", "follow":
             guard !options.words.isEmpty else { return output.fail("Name what to turn \(verb == "follow" ? "back to Global" : verb).") }
             if verb == "follow", scope == .allProjects { return output.fail("follow puts a project back to Global, so it needs a project.") }
             var items: [ToolItem] = []
             for name in options.words {
-                switch find(name, in: inventory.items[options.harness] ?? []) {
+                switch find(name, in: inventory.items[harness] ?? []) {
                 case .success(let item): items.append(item)
                 case .failure(let error): return output.fail(error.localizedDescription)
                 }
@@ -100,14 +104,16 @@ enum LoadoutCommand {
                 if let lock = item.lock { return output.fail("\(item.name) can’t change here. \(lock.reason)") }
             }
             let message = items.map(\.name).joined(separator: ", ")
-            return change(paths: paths, state: state, harness: options.harness, scope: scope, wait: options.wait, output: &output,
+            return change(paths: paths, state: state, harness: harness, scope: scope, wait: options.wait, output: &output,
                           done: verb == "follow" ? "\(message) follows Global again \(place)." : "\(message) is \(verb) \(place).") { engine in
                 for item in items {
                     if verb == "follow" { try engine.resetItem(item, scope: scope) } else { try engine.setItem(item, on: verb == "on", scope: scope) }
                 }
             }
         case "skill":
-            guard options.harness == .claude else { return output.fail("Skills are Claude Code’s. Leave out --tool.") }
+            // Skills live in Claude Code's folders, and reach the other tools through
+            // .agents/skills, so this runs the same from inside any of them.
+            guard options.harness ?? .claude == .claude else { return output.fail("Skills are Claude Code’s. Leave out --tool.") }
             guard options.words.count == 2 else { return output.fail("Use: loadout skill <name> auto|manual|off|follow") }
             let key = normalized(options.words[0])
             guard let skill = inventory.skills.first(where: { normalized($0.key) == key }) else {
@@ -249,6 +255,29 @@ enum LoadoutCommand {
         return FileManager.default.currentDirectoryPath
     }
 
+    /// The agent this runs inside: the nearest parent process that is one. A Claude
+    /// session is known by its pid, since Claude Code runs as a bare version number.
+    static func runningIn(_ paths: Paths, _ processes: ProcessList, from pid: pid_t = getpid()) -> Harness? {
+        let claude = Set(OpenSessions.load(paths).map(\.pid))
+        for ancestor in processes.ancestors(of: pid).dropFirst() {
+            if claude.contains(ancestor) { return .claude }
+            if let entry = processes.entries[ancestor], let harness = agent(entry.args) { return harness }
+        }
+        return nil
+    }
+
+    /// Which agent a command line belongs to, if any. Checks the program and, for a
+    /// script, the file it runs (`node …/bin/codex.js`), not every word after.
+    static func agent(_ args: String) -> Harness? {
+        let words = args.split(separator: " ").prefix(2).map { ($0.split(separator: "/").last.map(String.init) ?? "").lowercased() }
+        func named(_ name: String) -> Bool { words.contains { $0 == name || $0.hasPrefix(name + "-") || $0.hasPrefix(name + ".") } }
+        if named("claude") || args.contains("/claude/versions/") { return .claude }
+        if named("codex") { return .codex }
+        if named("agy") || named("antigravity") || args.contains("Antigravity.app/") { return .antigravity }
+        if named("cursor-agent") || args.contains("/cursor-agent/") || args.contains("Cursor.app/") { return .cursor }
+        return nil
+    }
+
     static func sessionID(_ paths: Paths, _ processes: ProcessList) -> String? {
         let open = OpenSessions.load(paths)
         return processes.ancestors(of: getpid()).lazy.compactMap { pid in open.first { $0.pid == pid }?.id }.first
@@ -266,12 +295,59 @@ enum LoadoutCommand {
     Options
       --project <folder>   Another project. Inside a Claude session, the default is its folder.
       --global             Every project, instead of one
-      --tool <name>        claude (default), codex, antigravity or cursor
+      --tool <name>        claude, codex, antigravity or cursor. The default is the
+                           agent this runs inside, or claude.
       --no-wait            Don't wait for open sessions to reload
 
     Names are as the panel shows them: "Figma", "computer use", "Claude in Chrome".
 
     """
+
+    /// The skill Codex, Antigravity and Cursor read from `~/.agents/skills`. Same
+    /// command, but their sessions don't reload, and the agent is found by itself.
+    static func agentSkill(command: String) -> String {
+        """
+        ---
+        name: loadout
+        description: Turn MCP servers, plugins or skills on or off for this project with Loadout, or list what's loaded here. Use when the person asks to turn one of those on or off, to stop or start loading something in this project, or what's loaded or available here.
+        ---
+
+        <!-- \(AgentSkill.marker). It updates or removes this folder by itself. -->
+
+        # Loadout
+
+        Loadout is a Mac menu bar app that manages what Codex, Antigravity, Cursor and
+        Claude Code load. Its command changes the same files as its panel, the same way.
+
+        Run it as `\(command)`. It changes the agent it runs inside, so leave out
+        `--tool` unless the person names another one.
+
+        ```
+        \(command) status                  # what's on here, and the names to use
+        \(command) off figma               # off in this project
+        \(command) on linear               # on in this project
+        \(command) follow figma            # back to what Global says
+        \(command) skill pr-review off     # a skill: auto, manual, off or follow
+        ```
+
+        - Without `--project` or `--global` it changes the folder it runs in. Run it from
+          the project's root, or pass `--project <folder>`.
+        - Run `status` first when the name is unclear, and use the name it prints.
+        - `--global` changes every project. Ask the person before using it, even if they
+          asked for the change, and say it reaches every project.
+        - Only change what the person asked for.
+        - Don't edit the MCP, plugin or skill config files by hand for this. Loadout keeps
+          each tool's files and its own record consistent.
+        - A running session doesn't pick the change up. Pass on the restart note the
+          command prints: a new session starts with it.
+        - Skills are kept in Claude Code's skill folders. Loadout links the ones set to Auto
+          into the project's `.agents/skills`, which is where this agent finds them.
+        - `--tool claude`, `codex`, `antigravity` or `cursor` changes another agent.
+        - Some lists are read only here, such as Cursor's. If the command fails, tell the
+          person what it printed. Don't work around a lock.
+
+        """
+    }
 
     /// The skill the reload add-on carries, so an agent knows the command is there.
     static func skill(command: String) -> String {

@@ -1313,3 +1313,87 @@ final class FindTests: XCTestCase {
         XCTAssertTrue(text.hasSuffix("Use the full name."), text)
     }
 }
+
+final class AgentDetectionTests: XCTestCase {
+    func testCommandLinesNameTheirAgent() {
+        let cases: [(String, Harness?)] = [
+            ("/Users/a/.codex/packages/app-server-daemon/releases/0.178.0/bin/codex app-server --listen unix://", .codex),
+            ("node /opt/homebrew/bin/codex", .codex),
+            ("/Users/a/.local/bin/agy --dangerously-skip-permissions", .antigravity),
+            ("/Applications/Antigravity.app/Contents/MacOS/Electron", .antigravity),
+            ("node /Users/a/.local/share/cursor-agent/versions/2025.10.13/index.js", .cursor),
+            ("/Applications/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin)", .cursor),
+            ("/Users/a/.local/share/claude/versions/2.1.3 --resume", .claude),
+            ("claude", .claude),
+            // macOS's own text cursor service isn't Cursor.
+            ("/System/Library/PrivateFrameworks/TextInputUIMacHelper.framework/Versions/A/XPCServices/CursorUIViewService.xpc/Contents/MacOS/CursorUIViewService", nil),
+            ("/bin/zsh -c grep codex notes.txt", nil),
+        ]
+        for (args, expected) in cases {
+            XCTAssertEqual(LoadoutCommand.agent(args), expected, args)
+        }
+    }
+
+    func testTheNearestAgentWins() throws {
+        let fixture = try Fixture()
+        func list(_ rows: [(pid_t, pid_t, String)]) -> ProcessList {
+            ProcessList(entries: Dictionary(uniqueKeysWithValues: rows.map { ($0.0, ProcessList.Entry(pid: $0.0, parent: $0.1, args: $0.2)) }))
+        }
+        let inCodex = list([(100, 90, "/Applications/Loadout.app/Contents/MacOS/Loadout status"), (90, 80, "/bin/zsh -lc loadout"), (80, 1, "/usr/local/bin/codex")])
+        XCTAssertEqual(LoadoutCommand.runningIn(fixture.paths, inCodex, from: 100), .codex)
+
+        let claudeInsideCodex = list([(100, 90, "Loadout status"), (90, 85, "/bin/zsh"), (85, 80, "/Users/a/.local/share/claude/versions/2.1.3"), (80, 1, "codex")])
+        XCTAssertEqual(LoadoutCommand.runningIn(fixture.paths, claudeInsideCodex, from: 100), .claude)
+
+        let terminal = list([(100, 90, "Loadout status"), (90, 1, "/bin/zsh")])
+        XCTAssertNil(LoadoutCommand.runningIn(fixture.paths, terminal, from: 100))
+    }
+
+    func testTheProcessItselfDoesNotCount() throws {
+        let fixture = try Fixture()
+        // A binary renamed `codex-tools` running loadout's code shouldn't call itself Codex.
+        let list = ProcessList(entries: [100: .init(pid: 100, parent: 1, args: "/tmp/codex-tools status")])
+        XCTAssertNil(LoadoutCommand.runningIn(fixture.paths, list, from: 100))
+    }
+}
+
+final class AgentSkillTests: XCTestCase {
+    private func shown(_ fixture: Fixture, _ harnesses: [Harness]) -> AppState {
+        var state = fixture.state
+        for harness in [Harness.codex, .antigravity, .cursor] { state.harnesses[harness.rawValue] = harnesses.contains(harness) }
+        return state
+    }
+
+    func testWrittenWhileAnotherToolIsShownAndRemovedAfter() throws {
+        let fixture = try Fixture()
+        let file = AgentSkill.folder(fixture.paths).appendingPathComponent("SKILL.md")
+        try AgentSkill.sync(fixture.paths, state: shown(fixture, [.codex]), command: "/Applications/Loadout.app/Contents/MacOS/Loadout")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(text.hasPrefix("---\nname: loadout\ndescription: "))
+        XCTAssertTrue(text.contains(AgentSkill.marker))
+        XCTAssertTrue(text.contains("/Applications/Loadout.app/Contents/MacOS/Loadout status"))
+
+        try AgentSkill.sync(fixture.paths, state: shown(fixture, []), command: "x")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: AgentSkill.folder(fixture.paths).path))
+    }
+
+    func testSomeoneElsesLoadoutSkillIsLeftAlone() throws {
+        let fixture = try Fixture()
+        let file = AgentSkill.folder(fixture.paths).appendingPathComponent("SKILL.md")
+        try fixture.write(file, "---\nname: loadout\ndescription: mine\n---\n")
+        try AgentSkill.sync(fixture.paths, state: shown(fixture, [.cursor]), command: "x")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "---\nname: loadout\ndescription: mine\n---\n")
+        try AgentSkill.sync(fixture.paths, state: shown(fixture, []), command: "x")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testOtherFilesInItsFolderStay() throws {
+        let fixture = try Fixture()
+        try AgentSkill.sync(fixture.paths, state: shown(fixture, [.antigravity]), command: "x")
+        let extra = AgentSkill.folder(fixture.paths).appendingPathComponent("notes.md")
+        try fixture.write(extra, "kept")
+        try AgentSkill.sync(fixture.paths, state: shown(fixture, []), command: "x")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: extra.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: AgentSkill.folder(fixture.paths).appendingPathComponent("SKILL.md").path))
+    }
+}

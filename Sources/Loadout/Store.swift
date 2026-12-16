@@ -868,7 +868,16 @@ final class AppStore: ObservableObject {
         guard on || managedHarnesses != [harness] else { return }
         engine.state.harnesses[harness.rawValue] = on
         saveState()
+        syncAgentSkill()
         reload()
+    }
+
+    /// The `loadout` skill for Codex, Antigravity and Cursor follows which tools are shown.
+    private func syncAgentSkill() {
+        guard !readOnly else { return }
+        let paths = paths
+        let state = engine.state
+        Task.detached { try? AgentSkill.sync(paths, state: state) }
     }
 
     var sharesSkills: Bool { engine.state.manages(tool, paths: paths) }
@@ -880,6 +889,7 @@ final class AppStore: ObservableObject {
             engine.state.harnesses[harness.rawValue] = true
             try engine.state.save(paths)
             try engine.syncSkillLinks(project: project.path)
+            try AgentSkill.sync(paths, state: engine.state)
         }
     }
 
@@ -1129,6 +1139,7 @@ final class AppStore: ObservableObject {
     func setUpReloading() {
         guard !readOnly else { return }
         reloader.watch()
+        syncAgentSkill()
         if addonInstalled, let installed = ReloadAddon.installedVersion(paths), installed != ReloadAddon.version {
             let paths = paths
             Task.detached { _ = ReloadAddon.update(paths) }
