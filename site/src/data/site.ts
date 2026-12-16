@@ -4,7 +4,7 @@
 
 export const site = {
   name: 'Loadout',
-  version: '0.4.0',
+  version: '0.4.1',
   repo: 'https://github.com/rahulmax/Loadout',
   // Vercel sets this at build time. Other builds use the repo's homepage.
   url: process.env.VERCEL_PROJECT_PRODUCTION_URL
