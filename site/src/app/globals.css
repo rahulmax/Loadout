@@ -1,9 +1,9 @@
 @import 'tailwindcss';
 
 /*
-  After slane.app: a white ground, a serif for the big statements, the system sans
-  for everything else, and light gray stages that hold the real app. Feature
-  sections use the sans only. Dark swaps the grounds and inks; the shapes hold.
+  After slane.app: a white ground, one sans (Geist) set large and tight for the
+  big statements, and light gray stages that hold the real app. Dark swaps the
+  grounds and inks; the shapes hold.
   DESIGN.md has the reasoning.
 */
 
@@ -24,8 +24,7 @@
   --code-muted: #8d8d94;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 12px 32px -12px rgb(0 0 0 / 0.14);
 
-  --serif: ui-serif, 'New York', 'Iowan Old Style', Georgia, serif;
-  --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, 'Segoe UI', Roboto, sans-serif;
+  --sans: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, 'Segoe UI', Roboto, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -335,11 +334,11 @@ a.brand:hover .mark {
 .display {
   max-width: 20ch;
   margin: 0 auto;
-  font-family: var(--serif);
-  font-size: clamp(40px, 6.4vw, 68px);
-  font-weight: 400;
-  line-height: 1.06;
-  letter-spacing: -0.015em;
+  font-family: var(--sans);
+  font-size: clamp(38px, 6vw, 64px);
+  font-weight: 600;
+  line-height: 1.04;
+  letter-spacing: -0.04em;
   text-wrap: balance;
 }
 
@@ -348,11 +347,11 @@ a.brand:hover .mark {
 }
 
 .display-2 {
-  font-family: var(--serif);
-  font-size: clamp(32px, 4.4vw, 44px);
-  font-weight: 400;
+  font-family: var(--sans);
+  font-size: clamp(30px, 4vw, 42px);
+  font-weight: 600;
   line-height: 1.1;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.035em;
   text-wrap: balance;
 }
 

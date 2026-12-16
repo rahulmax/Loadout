@@ -8,7 +8,7 @@ The plan the site is built to. Later passes keep to it, or change it here first.
 - **Audience:** developers and designers who run coding agents across several projects and clients, and notice their context filling up with tools they don't need there.
 - **Job:** explain what it does in detail, show the real app, get the download.
 - **Assets:** the app's own debug snapshot mode renders real panels. The data in them is an invented demo home (clients Northwind, Halcyon Studio, Personal), so no real projects or accounts appear.
-- **Constraint:** the style follows slane.app: white ground, a serif display face for the big statements, a quiet system sans, black pill buttons, light gray rounded stages. The features sections use the sans only.
+- **Constraint:** the style follows slane.app: white ground, one sans throughout (Geist), set large and tight for the big statements, black pill buttons, light gray rounded stages. The features sections use the sans only.
 
 ## Concept
 
@@ -49,7 +49,7 @@ Buttons are ink on ground, inverted: a black pill in light, a white pill in dark
 
 **Type**
 
-- Display: `ui-serif` (New York on Apple devices, Georgia elsewhere), weight 400, for the hero h1 and the h2s of the non-feature sections (how it works, what it touches, questions, the closing call). Tracking -0.015em at 68px, -0.015em at 44px.
+- Display: Geist, weight 600, for the hero h1 and the h2s of the non-feature sections (how it works, what it touches, questions, the closing call). Tracking -0.04em at 64px, -0.035em at 42px. The site was serif here at first; switched to sans on request.
 - Text and every features section: the system sans (`-apple-system`, SF Pro). Feature h2 at 34px weight 600, tracking -0.02em. Body 17px, leading 1.55. Small UI 13 to 14px.
 - Code: `ui-monospace` (SF Mono).
 - Fluid sizes with `clamp()`, re-tuned at 390px.
@@ -66,7 +66,7 @@ Buttons are ink on ground, inverted: a black pill in light, a white pill in dark
 
 ```
 header     logo · nav · theme · [Download]
-hero       badge / serif h1 / sub / [Download] [GitHub] / meta
+hero       badge / h1 / sub / [Download] [GitHub] / meta
            [atlas-web | halcyon-site | Global]  caption
            ┌──────────── stage: real panel ────────────┐
 chips      a wrapped row of what's in the panel
@@ -80,9 +80,9 @@ features   tools and skills: definition rows with hairlines
            bento  search | ports
            split  global-off shot | text
            split  text | terminal with the loadout command
-files      serif h2, the list of files it writes
-faq        serif h2, accordion
-cta        serif h2, buttons
+files      h2, the list of files it writes
+faq        h2, accordion
+cta        h2, buttons
 footer
 ```
 

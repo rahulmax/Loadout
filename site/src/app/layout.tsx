@@ -1,6 +1,13 @@
 import type { Metadata, Viewport } from 'next'
+import { Geist } from 'next/font/google'
 import { site } from '@/data/site'
 import './globals.css'
+
+const sans = Geist({
+  subsets: ['latin'],
+  variable: '--font-geist-sans',
+  display: 'swap',
+})
 
 export const metadata: Metadata = {
   metadataBase: new URL(site.url),
@@ -49,7 +56,7 @@ const SCHEMA = JSON.stringify({
 
 export default function RootLayout({ children }: LayoutProps<'/'>) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" className={sans.variable} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: PREPAINT }} />
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: SCHEMA }} />
