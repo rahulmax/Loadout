@@ -748,12 +748,28 @@ struct AppState: Codable {
     mutating func matchSpelling(to listed: [String]) {
         let spelling = Dictionary(listed.map { ($0.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         let exact = Set(listed)
-        func fix(_ path: String) -> String {
+        renamePaths { path in
             guard !exact.contains(path), let other = spelling[path.lowercased()], Self.sameFolder(path, other) else { return path }
             return other
         }
+    }
+
+    /// Old path → new, for folders that were moved. Choices go with the folder.
+    mutating func follow(_ moves: [String: String]) {
+        guard !moves.isEmpty else { return }
+        renamePaths { moves[$0] ?? $0 }
+    }
+
+    /// Every saved path, whatever it is saved for.
+    var savedPaths: Set<String> {
+        Set(projectClients.keys).union(projectLogins.keys).union(antigravityOff.keys)
+            .union(hiddenProjects).union(extraProjects).union(linkedProjects)
+            .union([selectedProject].compactMap { $0 })
+    }
+
+    private mutating func renamePaths(_ fix: (String) -> String) {
         func keys<V>(_ map: [String: V]) -> [String: V] {
-            // When both are there, the listed spelling is the one that was in use.
+            // When both are there, the new path's own entry is the one in use.
             map.reduce(into: [:]) { result, pair in
                 let path = fix(pair.key)
                 if path == pair.key || map[path] == nil { result[path] = pair.value }

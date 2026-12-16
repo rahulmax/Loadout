@@ -357,8 +357,11 @@ final class AppStore: ObservableObject {
         let paths = paths
         let state = engine.state
         Task.detached(priority: .userInitiated) {
-            let found = ProjectCatalog.load(paths, state: state)
-            await MainActor.run { self.finishLoadingProjects(found) }
+            let moves = ProjectCatalog.moves(paths, state: state)
+            var moved = state
+            moved.follow(moves)
+            let found = ProjectCatalog.load(paths, state: moved)
+            await MainActor.run { self.finishLoadingProjects(found, moves: moves) }
         }
     }
 
@@ -368,8 +371,8 @@ final class AppStore: ObservableObject {
         recentFolders = found.filter(isRecent).map(\.path)
     }
 
-    private func finishLoadingProjects(_ found: [KnownProject]) {
-        matchSpelling(to: found.map(\.path))
+    private func finishLoadingProjects(_ found: [KnownProject], moves: [String: String]) {
+        tidyPaths(listed: found.map(\.path), moves: moves)
         applyCatalog(found)
         catalogLoading = false
         if catalogStale {
@@ -380,8 +383,10 @@ final class AppStore: ObservableObject {
         loadCounts()
     }
 
-    private func matchSpelling(to listed: [String]) {
+    /// Choices follow a folder that was moved, then the spelling the tools' history uses.
+    private func tidyPaths(listed: [String], moves: [String: String]) {
         let before = engine.state
+        engine.state.follow(moves)
         engine.state.matchSpelling(to: listed)
         guard engine.state.choicesDiffer(from: before) || engine.state.hiddenProjects != before.hiddenProjects
             || engine.state.selectedProject != before.selectedProject else { return }

@@ -173,6 +173,50 @@ enum ProjectCatalog {
         return uniqueFolders(sorted)
     }
 
+    /// Saved folders that are gone, matched to where they were moved: a folder of the same
+    /// name inside the old parent, one level down, or the folder above it. Only a single
+    /// match counts, so a drive that's unplugged or a name used twice changes nothing.
+    static func moves(_ paths: Paths, state: AppState) -> [String: String] {
+        let fm = FileManager.default
+        let saved = state.savedPaths
+        // Being on the list isn't a choice of its own, so a folder added again by hand still gets its client.
+        let owned = Set(state.projectClients.keys).union(state.projectLogins.keys).union(state.antigravityOff.keys)
+        // Looking inside these can bring up a macOS permission prompt.
+        let protected = ["Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures"]
+        let protectedPaths = protected.map { paths.home.appendingPathComponent($0).path + "/" }
+        func isFolder(_ path: String) -> Bool {
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+        }
+        var subfolders: [String: [String]] = [:]
+        func children(of parent: String) -> [String] {
+            if let known = subfolders[parent] { return known }
+            let names = (try? fm.contentsOfDirectory(atPath: parent)) ?? []
+            let found = names
+                .filter { !$0.hasPrefix(".") && !(parent == paths.home.path && protected.contains($0)) }
+                .map { (parent as NSString).appendingPathComponent($0) }
+                .filter(isFolder)
+            subfolders[parent] = found
+            return found
+        }
+
+        var result: [String: String] = [:]
+        for old in saved where !old.hasPrefix("/Volumes/") && !protectedPaths.contains(where: old.hasPrefix) && !isFolder(old) {
+            let name = (old as NSString).lastPathComponent
+            let parent = (old as NSString).deletingLastPathComponent
+            guard !name.isEmpty, parent != "/", isFolder(parent) else { continue }
+            let above = (parent as NSString).deletingLastPathComponent
+            let candidates = children(of: parent).map { ($0 as NSString).appendingPathComponent(name) }
+                + (above == "/" ? [] : [(above as NSString).appendingPathComponent(name)])
+            // A folder with choices of its own is a project in its own right.
+            let found = Set(candidates.filter { isFolder($0) && !owned.contains($0) })
+            if found.count == 1, let new = found.first { result[old] = new }
+        }
+        // Two gone folders that point at one new folder can't both be it.
+        let targets = Dictionary(grouping: result.values, by: { $0 }).filter { $0.value.count > 1 }.keys
+        return result.filter { !targets.contains($0.value) }
+    }
+
     /// On a case-insensitive disk `Acme` and `acme` are one folder that history
     /// lists twice. The same file number shows it. Sorted input means the recent one stays.
     private static func uniqueFolders(_ projects: [KnownProject]) -> [KnownProject] {

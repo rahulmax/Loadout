@@ -82,6 +82,35 @@ final class SafetyTests: XCTestCase {
         XCTAssertEqual(state.projectClients, [other: "new"])
     }
 
+    func testChoicesFollowAMovedFolder() throws {
+        let f = try Fixture()
+        let fm = FileManager.default
+        let work = f.root.appendingPathComponent("work").path
+        for folder in ["Acme Projects/site", "Acme Projects/api", "a/twin", "b/twin", "Other/kept", "Other/own"] {
+            try fm.createDirectory(atPath: work + "/" + folder, withIntermediateDirectories: true)
+        }
+        var state = AppState()
+        state.projectClients = [work + "/site": "acme", work + "/twin": "x", work + "/gone": "y", work + "/own": "z", work + "/Other/own": "w"]
+        state.extraProjects = [work + "/api", work + "/Acme Projects/site"]
+        state.selectedProject = work + "/site"
+
+        let moves = ProjectCatalog.moves(f.paths, state: state)
+        XCTAssertEqual(moves, [work + "/site": work + "/Acme Projects/site", work + "/api": work + "/Acme Projects/api"],
+                       "A name found twice, nowhere, or on a folder with choices of its own stays put")
+
+        state.follow(moves)
+        XCTAssertEqual(state.projectClients[work + "/Acme Projects/site"], "acme")
+        XCTAssertNil(state.projectClients[work + "/site"])
+        XCTAssertEqual(state.projectClients[work + "/twin"], "x")
+        XCTAssertEqual(state.extraProjects, [work + "/Acme Projects/api", work + "/Acme Projects/site"])
+        XCTAssertEqual(state.selectedProject, work + "/Acme Projects/site")
+
+        try fm.createDirectory(atPath: work + "/lifted", withIntermediateDirectories: true)
+        var lifted = AppState()
+        lifted.hiddenProjects = [work + "/Other/lifted"]
+        XCTAssertEqual(ProjectCatalog.moves(f.paths, state: lifted), [work + "/Other/lifted": work + "/lifted"], "Moved up a level")
+    }
+
     func testASessionFindsItsProjectWhateverTheSpelling() {
         XCTAssertEqual(ProjectCatalog.owner(of: "/w/synacor/src", among: ["/w", "/w/Synacor"]), "/w", "An exact match wins")
         XCTAssertEqual(ProjectCatalog.owner(of: "/w/synacor/src", among: ["/w/Synacor", "/x"]), "/w/Synacor")
